@@ -4,6 +4,7 @@ Lean 4 side of proof-carrying Cells (see [docs/verification.md](../docs/verifica
 
 - `Gen/Cell.lean`: the Cell language and what each program means (trusted).
 - `Gen/Layout.lean`: where a camera frame's lines start, the step the Kani proof in `kernel/src/develop.rs` leaves to Lean.
+- `Gen/Motion.lean`: what `motion#step` guarantees over a whole movement of a joint.
 - `Gen/Specs/*.lean`: one spec per Function, marked `-- function: package#name` (trusted).
 - `examples/`: hand-written programs and proofs, used by the fake model and CI.
 
