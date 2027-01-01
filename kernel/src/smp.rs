@@ -180,6 +180,13 @@ pub fn post(i: usize, job: extern "C" fn(u64) -> u64, arg: u64) -> bool {
     true
 }
 
+/// Wait until worker `i`, told to stop its job, is free.
+pub fn wait_free(i: usize) {
+    while SLOTS[i].state.load(Ordering::Acquire) == POSTED {
+        core::hint::spin_loop();
+    }
+}
+
 /// How many workers are up.
 pub fn up() -> usize {
     (0..MAX_WORKERS).filter(|&i| worker_core(i).is_some()).count()

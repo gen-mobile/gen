@@ -200,7 +200,7 @@ pub fn walk(t: &Tables, base: u64, ipa: u64) -> Walk {
 #[cfg(kani)]
 mod proofs {
     use super::*;
-    use crate::isolation::{in_guest_high, RAM_START, USER_WINDOW};
+    use crate::isolation::{guest_share, in_guest_high, model_ram, HIGH_GIBS_MAX, RAM_START, USER_WINDOW};
 
     const BASE: u64 = 0x4020_0000;
 
@@ -262,6 +262,32 @@ mod proofs {
             }
             Walk::Fault => kani::cover!(true),
             Walk::Unknown => panic!("the tables are outside the model"),
+        }
+    }
+
+    /// gen's own model, in the high GiBs after the guest's share, is out of
+    /// the guest's reach: neither an address the guest uses nor a buffer it
+    /// hands gen leads there, however many GiBs the board has and whatever
+    /// share `gen.guest_gib` asks for.
+    #[kani::proof]
+    fn guest_never_reaches_the_model() {
+        let gibs: u64 = kani::any();
+        kani::assume(gibs <= HIGH_GIBS_MAX + 1);
+        let share = guest_share(gibs, if kani::any() { Some(kani::any()) } else { None });
+        let (start, size) = model_ram(gibs, share);
+        let in_model = |pa: u64| pa >= start && pa - start < size;
+        kani::cover!(size == 0);
+        kani::cover!(size > 0 && share > 0);
+        let t = tables(kani::any(), share);
+        let ipa: u64 = kani::any();
+        if let Walk::Allowed { pa, .. } = walk(&t, BASE, ipa) {
+            kani::cover!(size > 0 && pa == start - 1);
+            assert!(!in_model(pa));
+        }
+        let len: u64 = kani::any();
+        if let Some(pa) = translate(share, ipa, len) {
+            kani::cover!(len > 0 && size > 0 && pa + len == start);
+            assert!(len == 0 || pa + len <= start || pa >= start + size);
         }
     }
 

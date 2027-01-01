@@ -256,12 +256,13 @@ extern "C" fn kmain(device_tree: usize, loaded_at: usize) -> ! {
     debug_bridge::early_smc_probe();
     // Without a device tree (QEMU booting gen's ELF) gen does not know
     // what RAM there is, so it uses only the memory it always needs.
-    let (guest_gibs, initrd, args, _fast_cpu) =
+    let (high_gibs, initrd, args, _fast_cpu) =
         if device_tree != 0 { check_memory(device_tree) } else { (0, None, fdt_read::Args::new(), None) };
     if !args.as_str().is_empty() {
         println!("gen: boot arguments: {}", args.as_str());
     }
     guest::set_args(args);
+    let guest_gibs = isolation::guest_share(high_gibs, args.get("guest_gib").and_then(|n| n.parse().ok()));
     // gen runs on one core: the fastest one (Pixel 8: the Cortex-X3).
     #[cfg(feature = "board-pixel8")]
     bigcore::move_to(_fast_cpu, device_tree, loaded_at);
@@ -282,7 +283,7 @@ extern "C" fn kmain(device_tree: usize, loaded_at: usize) -> ! {
     screen_log::progress("gen is starting");
 
     exceptions::init();
-    mmu::init(guest_gibs);
+    mmu::init(high_gibs, guest_gibs);
     debug_bridge::mark("the MMU");
     // A guest bundle may come after gen's own image (a phone's boot image:
     // the Pixel 8's bootloader passes only the board's ramdisks under
@@ -498,12 +499,15 @@ extern "C" fn kmain(device_tree: usize, loaded_at: usize) -> ! {
     };
     let link = model_link.map(model::HostLink::over);
     let mut host = link.clone().map(|l| alloc::boxed::Box::new(model::HostBridge::new(l)) as alloc::boxed::Box<dyn model::ModelBackend>);
-    // A model on the device, in the RAM a guest would have.
-    let local = if guest::present() || guest::args().get("model") == Some("host") {
+    // A model on the device, in the high RAM a guest leaves: all of it
+    // when none was booted.
+    let local = if guest::args().get("model") == Some("host") {
         None
     } else {
-        // SAFETY: no guest was booted, and none is later.
-        unsafe { local_model::Local::find(mmu::guest_gibs(), &mut host) }
+        let share = if guest::present() { mmu::guest_gibs() } else { 0 };
+        // SAFETY: that RAM is not the guest's (Kani:
+        // `guest_never_reaches_the_model`), and no guest is booted later.
+        unsafe { local_model::Local::find(isolation::model_ram(mmu::high_gibs(), share), &mut host) }
     };
     let backend = match local {
         Some(local) => {
@@ -559,9 +563,9 @@ fn boot_guest() {
 /// display's buffer, TrustZone). On a phone, writing there can hang or
 /// reset the device, so a mismatch stops the boot with a clear message.
 ///
-/// Returns how many GiBs of high guest RAM (`isolation::GUEST_HIGH_START`)
+/// Returns how many GiBs of high RAM (`isolation::GUEST_HIGH_START`)
 /// the board has free for the hypervisor: whole GiBs of RAM with nothing
-/// reserved, counted from the first, up to `GUEST_HIGH_GIBS_MAX`; and where
+/// reserved, counted from the first, up to `HIGH_GIBS_MAX`; and where
 /// the initial RAM disk is, if the bootloader loaded one; and gen's boot
 /// arguments.
 fn check_memory(device_tree: usize) -> (u64, Option<fdt_read::Range>, fdt_read::Args, Option<u64>) {
@@ -602,7 +606,7 @@ fn check_memory(device_tree: usize) -> (u64, Option<fdt_read::Range>, fdt_read::
         memory.reserved.len
     );
     let mut gibs = 0;
-    while hyp::available() && gibs < isolation::GUEST_HIGH_GIBS_MAX {
+    while hyp::available() && gibs < isolation::HIGH_GIBS_MAX {
         let gib = Range { start: isolation::GUEST_HIGH_START + gibs * isolation::BLOCK_1G, size: isolation::BLOCK_1G };
         if fdt_read::check(&memory, gib).is_err() {
             break;

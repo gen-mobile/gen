@@ -83,18 +83,44 @@ const _: () = assert!(GUEST_RAM_END <= RAM_START + BLOCK_1G, "gen and guest RAM 
 /// `GUEST_HIGH_GIBS_MAX`. gen finds how many at boot (`check_memory` in
 /// main.rs reads the device tree) and maps them like guest RAM above:
 /// kernel data, never executable, never for a Cell. 1 GiB blocks, so no
-/// more tables.
+/// more tables. gen's own model lives there too: in the GiBs after the
+/// guest's share (`guest_share`), or in all of them without a guest.
 pub const GUEST_HIGH_START: u64 = RAM_START + BLOCK_1G;
+/// The most of them a guest gets.
 pub const GUEST_HIGH_GIBS_MAX: u64 = 4;
+/// The most of them gen uses. The phones' layouts end with the guest's.
+#[cfg(not(any(feature = "board-pixel4", feature = "board-pixel8")))]
+pub const HIGH_GIBS_MAX: u64 = 8;
+#[cfg(any(feature = "board-pixel4", feature = "board-pixel8"))]
+pub const HIGH_GIBS_MAX: u64 = GUEST_HIGH_GIBS_MAX;
+const _: () = assert!(GUEST_HIGH_GIBS_MAX <= HIGH_GIBS_MAX);
 pub const GUEST_HIGH_GIB: u64 = GUEST_HIGH_START / BLOCK_1G;
-const _: () = assert!(GUEST_HIGH_START + GUEST_HIGH_GIBS_MAX * BLOCK_1G <= VA_LIMIT);
+const _: () = assert!(GUEST_HIGH_START + HIGH_GIBS_MAX * BLOCK_1G <= VA_LIMIT);
 const _: () = {
     let mut k = 0;
-    while k < GUEST_HIGH_GIBS_MAX {
+    while k < HIGH_GIBS_MAX {
         assert!(!is_device((GUEST_HIGH_GIB + k) * BLOCK_1G), "guest RAM GiBs must not be device space");
         k += 1;
     }
 };
+
+/// How many of the `gibs` high GiBs a guest gets: what `gen.guest_gib=N`
+/// asks for, or all of them, up to `GUEST_HIGH_GIBS_MAX`.
+pub const fn guest_share(gibs: u64, asked: Option<u64>) -> u64 {
+    let gibs = if gibs < GUEST_HIGH_GIBS_MAX { gibs } else { GUEST_HIGH_GIBS_MAX };
+    match asked {
+        Some(n) if n < gibs => n,
+        _ => gibs,
+    }
+}
+
+/// Where gen's model lives beside a guest with `share` of the `gibs` high
+/// GiBs: the ones after it, as (start, size in bytes).
+pub const fn model_ram(gibs: u64, share: u64) -> (u64, u64) {
+    let gibs = if gibs < HIGH_GIBS_MAX { gibs } else { HIGH_GIBS_MAX };
+    let share = if share < gibs { share } else { gibs };
+    (GUEST_HIGH_START + share * BLOCK_1G, (gibs - share) * BLOCK_1G)
+}
 
 /// Is `addr` in the first `gibs` GiBs of high guest RAM?
 pub const fn in_guest_high(addr: u64, gibs: u64) -> bool {
@@ -171,9 +197,9 @@ pub const fn l2_ram_entry(index: u64) -> u64 {
 }
 
 /// Fill both tables the way the kernel uses them. `l2_table_pa` is where the
-/// level 2 table lives in physical memory; `guest_gibs` GiBs of high guest
-/// RAM are mapped (at most `GUEST_HIGH_GIBS_MAX`).
-pub fn build_tables(l1: &mut [u64; 512], l2: &mut [u64; 512], l2_table_pa: u64, guest_gibs: u64) {
+/// level 2 table lives in physical memory; `high_gibs` GiBs of high RAM (a
+/// guest's and the model's) are mapped (at most `HIGH_GIBS_MAX`).
+pub fn build_tables(l1: &mut [u64; 512], l2: &mut [u64; 512], l2_table_pa: u64, high_gibs: u64) {
     *l1 = [0; 512];
     *l2 = [0; 512];
     let mut d = 0;
@@ -188,7 +214,7 @@ pub fn build_tables(l1: &mut [u64; 512], l2: &mut [u64; 512], l2_table_pa: u64, 
         i += 1;
     }
     let mut k = 0;
-    while k < guest_gibs && k < GUEST_HIGH_GIBS_MAX {
+    while k < high_gibs && k < HIGH_GIBS_MAX {
         l1[(GUEST_HIGH_GIB + k) as usize] = l1_guest_entry(GUEST_HIGH_GIB + k);
         k += 1;
     }
@@ -501,14 +527,14 @@ mod proofs {
     #[kani::proof]
     fn guest_ram_is_kernel_data() {
         let gibs: u64 = kani::any();
-        kani::assume(gibs <= GUEST_HIGH_GIBS_MAX);
+        kani::assume(gibs <= HIGH_GIBS_MAX);
         let (l1, l2) = tables_with(gibs);
         let va: u64 = kani::any();
         kani::assume((va >= GUEST_RAM_START && va < GUEST_RAM_END) || in_guest_high(va, gibs));
         kani::cover!(va == GUEST_RAM_START);
         kani::cover!(va == GUEST_RAM_END - 1);
         kani::cover!(va == GUEST_HIGH_START);
-        kani::cover!(gibs == GUEST_HIGH_GIBS_MAX && va == GUEST_HIGH_START + GUEST_HIGH_GIBS_MAX * BLOCK_1G - 1);
+        kani::cover!(gibs == HIGH_GIBS_MAX && va == GUEST_HIGH_START + HIGH_GIBS_MAX * BLOCK_1G - 1);
         let write = kani::any::<bool>();
         let access = if write { Access::Write } else { Access::Read };
         assert!(walk(&l1, &l2, L2_PA, va, El::El1, access) == Walk::Allowed { pa: va, device: false });
@@ -523,11 +549,11 @@ mod proofs {
         let gibs: u64 = kani::any();
         let (l1, l2) = tables_with(gibs);
         let va: u64 = kani::any();
-        let mapped = if gibs < GUEST_HIGH_GIBS_MAX { gibs } else { GUEST_HIGH_GIBS_MAX };
+        let mapped = if gibs < HIGH_GIBS_MAX { gibs } else { HIGH_GIBS_MAX };
         kani::assume(!is_device(va) && !(va >= RAM_START && va < GUEST_RAM_END) && !in_guest_high(va, mapped));
         kani::cover!(va == GUEST_RAM_END);
-        kani::cover!(gibs < GUEST_HIGH_GIBS_MAX && va == GUEST_HIGH_START + gibs * BLOCK_1G);
-        kani::cover!(gibs > GUEST_HIGH_GIBS_MAX && va == GUEST_HIGH_START + GUEST_HIGH_GIBS_MAX * BLOCK_1G);
+        kani::cover!(gibs < HIGH_GIBS_MAX && va == GUEST_HIGH_START + gibs * BLOCK_1G);
+        kani::cover!(gibs > HIGH_GIBS_MAX && va == GUEST_HIGH_START + HIGH_GIBS_MAX * BLOCK_1G);
         let el = if kani::any() { El::El0 } else { El::El1 };
         assert!(walk(&l1, &l2, L2_PA, va, el, any_access()) == Walk::Fault);
     }

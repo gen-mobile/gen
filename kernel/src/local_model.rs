@@ -1,10 +1,10 @@
 //! The model on the device: gen's own cores run it (the `gen-llm` crate,
 //! docs/llm.md), and nothing the user says leaves the phone for it.
 //!
-//! Its weights take 2.6 GB, so they live in the RAM that otherwise goes to
-//! a guest (`isolation::GUEST_HIGH_START`): gen runs either an Android
-//! guest or its own model for now, not both. The rest of that RAM holds
-//! the model's tables and cache.
+//! Its weights take 2.6 GB, so they live in high RAM, after a guest's share
+//! (`isolation::model_ram`) or in all of it without one. The rest of that
+//! RAM holds the model's tables and cache. An Android guest stands still
+//! while the model computes (`vm::pause`), which then has every core.
 //!
 //! It writes screens as sketches (sketch.rs), proposes Intents, calls
 //! Functions, and writes missing ones as formulas (formula.rs). It is not
@@ -23,7 +23,6 @@ use gen_llm::session::ASIDE_CONTEXT;
 use gen_llm::{Gguf, Pool, Session};
 use sha2::{Digest, Sha256};
 
-use crate::isolation::{BLOCK_1G, GUEST_HIGH_START};
 use crate::model::{Dialect, Message, ModelBackend};
 use crate::overlay::{Storage, SECTOR};
 use crate::{anticipate, formula, sketch, smp};
@@ -53,6 +52,8 @@ impl Pool for Cores {
     }
 
     fn run(&self, job: &(dyn Fn(usize) + Sync)) {
+        // The guest goes on when gen's core next runs it (`Vm::run`).
+        crate::vm::pause();
         smp::run_everywhere(job)
     }
 
@@ -306,15 +307,13 @@ impl Local {
     /// The model on this device, if it can have one; it is not loaded yet.
     ///
     /// # Safety
-    /// Nothing else uses high guest RAM, now or later: no guest was booted.
-    pub unsafe fn find(high_gibs: u64, host: &mut Option<Box<dyn ModelBackend>>) -> Option<Local> {
-        let size = (high_gibs * BLOCK_1G) as usize;
+    /// Nothing else uses the `size` bytes at `start`, now or later.
+    pub unsafe fn find((start, size): (u64, u64), host: &mut Option<Box<dyn ModelBackend>>) -> Option<Local> {
         if size == 0 {
             return None;
         }
-        let start = GUEST_HIGH_START as *mut u8;
         // SAFETY: `mmu::init` mapped it, and the caller gives it to us.
-        let ram: &'static mut [u8] = unsafe { core::slice::from_raw_parts_mut(start, size) };
+        let ram: &'static mut [u8] = unsafe { core::slice::from_raw_parts_mut(start as *mut u8, size as usize) };
         #[cfg(not(feature = "board-pixel8"))]
         if &ram[..4] != b"GGUF" && !crate::blk::Disk::has_model() {
             return None;

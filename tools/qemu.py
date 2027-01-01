@@ -194,6 +194,8 @@ def main(argv=None):
                     help="give the guest N GiB more RAM (1-4; QEMU gets 1 GiB + N GiB)")
     ap.add_argument("--guest-disk", metavar="FILE",
                     help="a raw disk for the guest (gen passes it through as virtio-blk)")
+    ap.add_argument("--guest-disk-fresh", action="store_true",
+                    help="leave FILE as it is: what the guest writes is gone when QEMU ends")
     ap.add_argument("--provider",
                     help="external provider: 'stub', or the Unix socket a provider listens on")
     ap.add_argument("--camera", metavar="SOCKET",
@@ -218,11 +220,16 @@ def main(argv=None):
     args.gic = args.gic or ("3" if args.accel == "hvf" else "2")
     if args.guest or args.guest_initrd:
         args.el2 = True
+    model_gib = 0
     if args.local_model or args.model_disk:
-        if args.guest:
-            ap.error("--local-model uses the RAM a guest would have")
-        args.guest_gib = args.guest_gib or 3
         args.smp = max(args.smp, 5)
+        model_gib = 3
+        if args.guest:
+            # Both: the guest's GiBs first, then the model's.
+            args.guest_gib = args.guest_gib or 2
+            args.args = f"{args.args or ''} gen.guest_gib={args.guest_gib}".strip()
+        else:
+            model_gib, args.guest_gib = args.guest_gib or model_gib, 0
     if args.registry:
         if not args.model:
             ap.error("--registry needs --model: registries are reached through the model bridge")
@@ -232,12 +239,13 @@ def main(argv=None):
 
     # gen's GiB (kernel and the first 256 MiB of guest RAM), then whole GiBs
     # for the guest (kernel/src/isolation.rs: GUEST_HIGH_START).
-    if args.guest_gib:
+    high_gib = args.guest_gib + model_gib
+    if high_gib:
         args.el2 = True
-        memory = f"{1 + args.guest_gib}G"
+        memory = f"{1 + high_gib}G"
     else:
         memory = "384M" if args.el2 else "128M"
-    if args.guest_gib or args.guest_initrd or args.args or args.smp > 1:
+    if high_gib or args.guest_initrd or args.args or args.smp > 1:
         # gen learns how much RAM there is, and where the initrd is, from
         # the device tree, which QEMU passes to an Image, not to an ELF.
         with open(args.kernel, "rb") as f:
@@ -285,13 +293,14 @@ def main(argv=None):
         # start of high guest RAM (kernel/src/guest.rs: BUNDLE_IPA at
         # physical 0x5400_0000, BUNDLE_HIGH_IPA at 0x8000_0000).
         *(["-device", f"loader,file={args.guest},addr={bundle_at:#x},force-raw=on"] if args.guest else []),
-        # gen's own model, where high guest RAM starts (local_model.rs).
-        *(model_loaders(args.local_model, tmp) if args.local_model else []),
+        # gen's own model, after the guest's high RAM (isolation.rs: model_ram).
+        *(model_loaders(args.local_model, tmp, 0x80000000 + (args.guest_gib << 30)) if args.local_model else []),
         *(["-drive", f"if=none,id=modeldisk,format=raw,readonly=on,file={args.model_disk}",
            "-device", "virtio-blk-device,drive=modeldisk,serial=gen-model"] if args.model_disk else []),
         # The guest's disk: gen tells it from the Store's by this id
         # (kernel/src/blk.rs: GUEST_DISK_ID).
-        *(["-drive", f"if=none,id=guestdisk,format=raw,file={args.guest_disk}",
+        *(["-drive", f"if=none,id=guestdisk,format=raw,file={args.guest_disk}"
+           + (",snapshot=on" if args.guest_disk_fresh else ""),
            "-device", "virtio-blk-device,drive=guestdisk,serial=gen-guest"] if args.guest_disk else []),
         "-qmp", f"unix:{sock},server=on,wait=off",
         "-kernel", args.kernel,

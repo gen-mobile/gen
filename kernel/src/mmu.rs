@@ -8,7 +8,7 @@
 //! | 0x4000_0000..0x47e0_0000  | 126 MiB  | RAM: kernel      | kernel only             |
 //! | 0x47e0_0000..0x4800_0000  | 2 MiB    | RAM: user window | EL0 and kernel, kernel cannot execute |
 //! | 0x4800_0000..0x5800_0000  | 256 MiB  | RAM: guest       | kernel data, hypervisor boots only |
-//! | 0x8000_0000.. N GiB       | 0-4 GiB  | RAM: guest, high | kernel data, the GiBs `check_memory` found |
+//! | 0x8000_0000.. N GiB       | 0-8 GiB  | RAM: guest, high, then gen's model | kernel data, the GiBs `check_memory` found |
 //!
 //! Everything else is unmapped, so a stray access faults instead of
 //! silently touching memory. Cells run in the user window. The entries are
@@ -24,11 +24,13 @@ struct Table([u64; 512]);
 
 static mut LEVEL1: Table = Table([0; 512]);
 static mut LEVEL2_RAM: Table = Table([0; 512]);
+static mut HIGH_GIBS: u64 = 0;
 static mut GUEST_GIBS: u64 = 0;
 
-/// Map gen's memory, and `guest_gibs` GiBs of high guest RAM
-/// (`isolation::GUEST_HIGH_START`) that the board has.
-pub fn init(guest_gibs: u64) {
+/// Map gen's memory, and the `high_gibs` GiBs of high RAM
+/// (`isolation::GUEST_HIGH_START`) that the board has, the first
+/// `guest_gibs` of them for a guest.
+pub fn init(high_gibs: u64, guest_gibs: u64) {
     // SAFETY: runs once on the boot core before anything else uses the
     // tables, and the MMU is still off.
     unsafe {
@@ -36,9 +38,10 @@ pub fn init(guest_gibs: u64) {
         let l2 = &mut *(&raw mut LEVEL2_RAM);
         // The entries come from `isolation`, where Kani proves what they
         // allow (docs/verification.md).
-        let guest_gibs = guest_gibs.min(crate::isolation::GUEST_HIGH_GIBS_MAX);
-        *(&raw mut GUEST_GIBS) = guest_gibs;
-        build_tables(&mut l1.0, &mut l2.0, &raw const LEVEL2_RAM as u64, guest_gibs);
+        let high_gibs = high_gibs.min(crate::isolation::HIGH_GIBS_MAX);
+        *(&raw mut HIGH_GIBS) = high_gibs;
+        *(&raw mut GUEST_GIBS) = guest_gibs.min(high_gibs);
+        build_tables(&mut l1.0, &mut l2.0, &raw const LEVEL2_RAM as u64, high_gibs);
 
         let mair: u64 = 0x04 | (0xff << 8); // 0: Device-nGnRE, 1: Normal write-back
         let tcr: u64 = 25            // T0SZ: 39-bit addresses
@@ -70,7 +73,13 @@ pub fn init(guest_gibs: u64) {
     }
 }
 
-/// How many GiBs of high guest RAM `init` mapped.
+/// How many GiBs of high RAM `init` mapped.
+pub fn high_gibs() -> u64 {
+    // SAFETY: written once by `init`, before anything reads it.
+    unsafe { *(&raw const HIGH_GIBS) }
+}
+
+/// How many of them, the first, a guest gets.
 pub fn guest_gibs() -> u64 {
     // SAFETY: written once by `init`, before anything reads it.
     unsafe { *(&raw const GUEST_GIBS) }

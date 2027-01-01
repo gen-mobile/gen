@@ -140,7 +140,8 @@ pub fn attach(registry: &mut Registry) -> usize {
         let link = HostLink::over(Box::new(guest));
         let deadline = crate::timer::ticks() + GUEST_BOOT_TICKS;
         let hello = loop {
-            if GUEST_BOOT_TICKS == 0 {
+            // Nor beside gen's own model, which is ready long before Android.
+            if GUEST_BOOT_TICKS == 0 || crate::mmu::high_gibs() > crate::mmu::guest_gibs() {
                 break Err(String::from("not waiting at boot"));
             }
             let hello = link.borrow_mut().request_within(hello(), Some(HELLO_TICKS));

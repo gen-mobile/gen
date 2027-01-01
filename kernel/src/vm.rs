@@ -196,6 +196,8 @@ const REMOTE_RESET: Remote = Remote {
 static REMOTE: [Remote; MAX_VCPUS] = [REMOTE_RESET; MAX_VCPUS];
 /// The guest stopped for good: workers stop running its vCPUs.
 static VM_STOPPED: AtomicBool = AtomicBool::new(false);
+/// The workers gave their vCPUs back for a while (`pause`).
+static PAUSED: AtomicBool = AtomicBool::new(false);
 /// gen's core, which workers kick when they post an exit.
 static GEN_CORE: AtomicU64 = AtomicU64::new(0);
 /// gen's core is running vCPU 0 or sleeping for it: a posted exit needs a
@@ -259,6 +261,7 @@ impl Vm {
         pci.add(Box::new(VirtioConsole { pipe: link.clone() }));
         let gic = if v2 || v3 { Some(Distributor::new(v3, &mut ctx)) } else { None };
         VM_STOPPED.store(false, Ordering::Relaxed);
+        PAUSED.store(false, Ordering::Relaxed);
         GEN_CORE.store(crate::smp::mpidr(), Ordering::Relaxed);
         for r in &REMOTE {
             r.running.store(false, Ordering::Relaxed);
@@ -376,6 +379,7 @@ impl Vm {
         if let Some(stop) = &self.stopped {
             return stop.clone();
         }
+        resume();
         let start = crate::timer::ticks();
         loop {
             if crate::timer::ticks() - start >= ticks {
@@ -816,6 +820,49 @@ fn remote_posted() -> bool {
     (1..vgic::vcpus()).any(|v| REMOTE[v].exit.load(Ordering::Acquire) == 1)
 }
 
+/// Take the guest's vCPUs off the worker cores, which gen needs for its own
+/// work (its model). vCPU 0 stands still anyway while gen's core works, and
+/// the guest goes on as a whole when that core runs it again (`Vm::run`).
+/// The guest's clock does not stop, so this is for seconds, not minutes.
+pub fn pause() {
+    if PAUSED.load(Ordering::Relaxed) || !running().any(|_| true) {
+        return;
+    }
+    PAUSED.store(true, Ordering::SeqCst);
+    kick(running().fold(0, |mask, v| mask | 1 << v), false);
+    // SAFETY: wakes workers waiting in WFE for an exit to be handled.
+    unsafe { asm!("dsb ish", "sev") };
+    running().for_each(|v| crate::smp::wait_free(v - 1));
+}
+
+fn resume() {
+    if !PAUSED.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    for v in running() {
+        assert!(crate::smp::post(v - 1, vcpu_main, v as u64), "the worker of vCPU {v} is busy");
+    }
+}
+
+/// The vCPUs that are on and live on workers.
+fn running() -> impl Iterator<Item = usize> {
+    (1..vgic::vcpus()).filter(|&v| REMOTE[v].running.load(Ordering::Acquire))
+}
+
+/// A worker waits until gen's core has handled the exit it posted. False if
+/// the vCPU is paused first: it waits again when it goes on.
+fn exit_handled(r: &Remote) -> bool {
+    while r.exit.load(Ordering::Acquire) != 2 {
+        if PAUSED.load(Ordering::SeqCst) {
+            return false;
+        }
+        // SAFETY: sleeps until gen's SEV (or any event).
+        unsafe { asm!("wfe") };
+    }
+    r.exit.store(0, Ordering::Relaxed);
+    true
+}
+
 /// Kick the vCPUs in `mask` out of the guest (or out of WFI) so they raise
 /// what was just made pending for them. vCPU 0 is on gen's core: kicked
 /// only from a worker (`from_worker`).
@@ -846,7 +893,15 @@ extern "C" fn vcpu_main(v: u64) -> u64 {
     // SAFETY: `start_vcpu` stored the vCPU's context, which gen's core
     // touches only while this worker waits for a posted exit.
     let ctx = unsafe { &mut *r.ctx.load(Ordering::Acquire) };
-    while !r.park.load(Ordering::Acquire) && !VM_STOPPED.load(Ordering::Acquire) {
+    let over = || r.park.load(Ordering::Acquire) || VM_STOPPED.load(Ordering::Acquire);
+    // Paused while gen's core still had to handle its last exit?
+    if r.exit.load(Ordering::Acquire) != 0 && !exit_handled(r) {
+        return 0;
+    }
+    while !over() {
+        if PAUSED.load(Ordering::SeqCst) {
+            return 0; // still `running`: `resume` posts it again
+        }
         let ctl = ctx.sys[sys::CNTV_CTL];
         if ctl & 0b11 == 0b01 && ctx.sys[sys::CNTV_CVAL] <= counter() && vgic::raise_timer(ctx, v, TIMER_IRQ) {
             ctx.sys[sys::CNTV_CTL] |= 0b10;
@@ -892,11 +947,9 @@ extern "C" fn vcpu_main(v: u64) -> u64 {
                     crate::gic::send_sgi(crate::gic::KICK, GEN_CORE.load(Ordering::Relaxed));
                     r.kicks.fetch_add(1, Ordering::Relaxed);
                 }
-                while r.exit.load(Ordering::Acquire) != 2 {
-                    // SAFETY: sleeps until gen's SEV (or any event).
-                    unsafe { asm!("wfe") };
+                if !exit_handled(r) {
+                    return 0;
                 }
-                r.exit.store(0, Ordering::Relaxed);
             }
         }
     }
