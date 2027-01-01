@@ -58,6 +58,7 @@ mod input;
 mod irq;
 #[allow(dead_code)] // the hardware model in it is used only by the proofs
 mod isolation;
+mod mmio;
 mod mmu;
 mod overlay;
 mod permission;

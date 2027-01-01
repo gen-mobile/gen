@@ -8,6 +8,8 @@
 use core::fmt;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::mmio;
+
 const DR: usize = 0x00; // data register
 const FR: usize = 0x18; // flag register
 const FR_TXFF: u32 = 1 << 5; // transmit FIFO full
@@ -37,8 +39,8 @@ pub fn with_log(mut f: impl FnMut(&[u8])) {
 }
 
 impl Uart {
-    fn reg(offset: usize) -> Option<*mut u32> {
-        crate::board::UART_PL011.map(|base| (base + offset) as *mut u32)
+    fn reg(offset: usize) -> Option<usize> {
+        crate::board::UART_PL011.map(|base| base + offset)
     }
 
     pub fn put_byte(&mut self, byte: u8) {
@@ -53,8 +55,8 @@ impl Uart {
         if let (Some(dr), Some(fr)) = (Self::reg(DR), Self::reg(FR)) {
             // SAFETY: the board's PL011 MMIO region; only this core uses it.
             unsafe {
-                while fr.read_volatile() & FR_TXFF != 0 {}
-                dr.write_volatile(byte as u32);
+                while mmio::read32(fr) & FR_TXFF != 0 {}
+                mmio::write32(dr, byte as u32);
             }
         }
     }
@@ -64,10 +66,10 @@ impl Uart {
         let (dr, fr) = (Self::reg(DR)?, Self::reg(FR)?);
         // SAFETY: the board's PL011 MMIO region.
         unsafe {
-            if fr.read_volatile() & FR_RXFE != 0 {
+            if mmio::read32(fr) & FR_RXFE != 0 {
                 None
             } else {
-                Some(dr.read_volatile() as u8)
+                Some(mmio::read32(dr) as u8)
             }
         }
     }
