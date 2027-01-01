@@ -135,6 +135,8 @@ pub struct HostBridge {
     link: Rc<RefCell<HostLink>>,
     /// Whether the model there can hear, once it was asked.
     hears: Option<bool>,
+    /// The model's name and the language of its screens, once asked.
+    about: Option<(String, Dialect)>,
     /// The utterance so far; it goes to the host in one piece.
     speech: Vec<i16>,
 }
@@ -144,11 +146,36 @@ const MAX_SPEECH: usize = 30 * crate::speech::RATE as usize;
 
 impl HostBridge {
     pub fn new(link: Rc<RefCell<HostLink>>) -> Self {
-        HostBridge { link, hears: None, speech: Vec::new() }
+        HostBridge { link, hears: None, about: None, speech: Vec::new() }
+    }
+}
+
+impl HostBridge {
+    fn about(&mut self) -> (String, Dialect) {
+        let mut link = self.link.borrow_mut();
+        if !link.connected() {
+            // Another host may come.
+            self.about = None;
+        }
+        if self.about.is_none()
+            && let Ok(reply) = link.request_within(json!({ "type": "about" }), Some(2 * crate::timer::TICK_HZ))
+        {
+            let name = String::from(reply["model"].as_str().unwrap_or("a model on the host"));
+            self.about = Some((name, if reply["dialect"] == "sketch" { Dialect::Sketch } else { Dialect::A2ui }));
+        }
+        self.about.clone().unwrap_or((String::from("a model on the host"), Dialect::A2ui))
     }
 }
 
 impl ModelBackend for HostBridge {
+    fn name(&mut self) -> String {
+        self.about().0
+    }
+
+    fn dialect(&mut self) -> Dialect {
+        self.about().1
+    }
+
     fn complete(&mut self, system: &str, messages: &[Message]) -> Result<String, String> {
         let messages: Vec<Value> = messages
             .iter()

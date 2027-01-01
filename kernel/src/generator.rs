@@ -18,9 +18,10 @@ use crate::anticipate::{self, Proposal, Signal};
 use crate::body::{self, State};
 use crate::function::{self, registry, Function, Implementation, Type};
 use crate::contract::{self, Draft};
+use crate::formula::{self, Formula};
 use crate::permission::{self, Choice, Verdict};
 use crate::model::{Dialect, Message, ModelBackend, Spec, Toolchain};
-use crate::registry::{self as sources, Candidate, Example, Mode};
+use crate::registry::{self as sources, Candidate, Example, Made, Mode, Wish};
 use crate::registry_net;
 use crate::signals::{self, Source};
 use crate::sketch;
@@ -60,6 +61,8 @@ pub struct Generator {
     pending: Option<Pending>,
     /// A permission prompt on screen, waiting for the user.
     asking: Option<Asking>,
+    /// A formula on screen, waiting for the user.
+    weighing: Option<Weighing>,
     /// A registry's offer on screen, waiting for the user.
     offering: Option<Offering>,
     /// Functions the user chose to build here rather than pull, for the
@@ -109,6 +112,26 @@ struct Pending {
     draft: Draft,
 }
 
+/// Function calls held back until the user has looked at a formula.
+struct Weighing {
+    done: Vec<Value>,
+    /// Starting with the call that needs it.
+    calls: Vec<Value>,
+    written: Written,
+}
+
+/// A Function as a small model wrote it, made and tried, not yet kept.
+struct Written {
+    id: String,
+    args: String,
+    formula: Formula,
+    /// What it gives for `args`.
+    result: String,
+    made: Made,
+    /// With the model, for when the user wants it different.
+    conversation: Vec<Message>,
+}
+
 /// Function calls held back until the user answers a permission prompt.
 struct Asking {
     done: Vec<Value>,
@@ -125,6 +148,8 @@ enum Called {
     Done(Value),
     /// The Function needs a contract the user has to accept first.
     Confirm { id: String, args: String, draft: Draft },
+    /// A small model wrote the Function: the user looks at it first.
+    Weigh(Written),
     /// The user has to allow `package` first (kernel/src/permission.rs).
     Ask { package: String },
     /// A registry has the missing Function: the user decides whether to
@@ -141,6 +166,7 @@ impl Generator {
             specs: None,
             pending: None,
             asking: None,
+            weighing: None,
             offering: None,
             build_here: Vec::new(),
             proposing: None,
@@ -155,7 +181,7 @@ impl Generator {
         let result = self.handle_intent(intent, renderer);
         // "Only this time" lasts until the screen answers the request; a
         // prompt still on screen keeps the request open.
-        if self.asking.is_none() && self.pending.is_none() && self.offering.is_none() {
+        if self.asking.is_none() && self.pending.is_none() && self.weighing.is_none() && self.offering.is_none() {
             registry().permissions.end_request();
             self.build_here.clear();
         }
@@ -202,6 +228,12 @@ impl Generator {
             match self.decide(offering, intent, renderer)? {
                 Some(results) => self.push("user", results),
                 None => return Ok(()),
+            }
+        } else if let Some(weighing) = self.weighing.take() {
+            close_system_surface(renderer);
+            match self.weigh(weighing, intent, renderer)? {
+                Some(results) => self.push("user", results),
+                None => return Ok(()), // the next version is on screen
             }
         } else if let Some(pending) = self.pending.take() {
             close_system_surface(renderer);
@@ -279,6 +311,12 @@ impl Generator {
                     crate::println!("gen: showing the contract for {id}; waiting for the user");
                     show_contract(renderer, &id, &draft);
                     self.pending = Some(Pending { done, calls: calls[i..].to_vec(), id, args, draft });
+                    return Ok(None);
+                }
+                Called::Weigh(written) => {
+                    crate::println!("gen: showing the formula of {}; waiting for the user", written.id);
+                    show_formula(renderer, &written, self.japanese());
+                    self.weighing = Some(Weighing { done, calls: calls[i..].to_vec(), written });
                     return Ok(None);
                 }
                 Called::Ask { package } => {
@@ -588,7 +626,24 @@ impl Generator {
                 }
             }
             crate::println!("gen: function fault: {id} does not exist, generating a Cell");
-            let generated = match self.toolchain.spec(id) {
+            let spec = self.toolchain.spec(id);
+            let mut why_not = String::new();
+            if spec.is_none() && self.backend.dialect() == Dialect::Sketch {
+                match self.write_formula(id, &args) {
+                    Ok(written) if written.formula.takes_arguments() => return Called::Weigh(written),
+                    // A coin has nothing to check.
+                    Ok(written) => {
+                        let result = json!({ "id": id, "result": serde_json::from_str::<Value>(&written.result).unwrap_or(Value::Null) });
+                        keep(written);
+                        return Called::Done(result);
+                    }
+                    Err(e) => {
+                        crate::println!("gen: no formula for {id}: {e}");
+                        why_not = e;
+                    }
+                }
+            }
+            let generated = match spec {
                 Some(spec) => self.generate_proved_cell(id, &args, &spec),
                 None => match self.contract_for(id, &args) {
                     Ok(Some(draft)) if draft.needs_confirmation() => {
@@ -604,7 +659,13 @@ impl Generator {
             };
             match generated {
                 Ok(()) => result = registry().call(id, &args),
-                Err(e) => crate::println!("gen: could not generate {id}: {e}"),
+                Err(e) => {
+                    crate::println!("gen: could not generate {id}: {e}");
+                    let why = if why_not.is_empty() { e } else { why_not };
+                    sources::settings().wish(Wish { id: String::from(id), args: args.clone(), intent: self.intent(), why });
+                    return Called::Done(json!({ "id": id, "error": "NOT_FOUND",
+                        "message": "gen could not make this Function. Say so to the user; do not make up a result." }));
+                }
             }
         }
         // A proved Cell takes integer arguments named by its contract, which
@@ -677,7 +738,20 @@ impl Generator {
 
     /// The user agreed (or trusts the publisher): re-check a proof with
     /// this device's prover, run the examples, and register it.
-    fn pull(&mut self, c: Candidate) -> Result<(), String> {
+    fn pull(&mut self, mut c: Candidate) -> Result<(), String> {
+        if let (Implementation::Formula(formula), true) = (&c.implementation, self.toolchain.prover().is_some()) {
+            // `sources::check` made the code from the formula again; Lean
+            // says the same of the program in between.
+            for e in &c.examples {
+                let (_, raw_args, raw) = function::calculate(formula, &e.args).map_err(|e| format!("{e:?}"))?;
+                self.prove_formula(&c.id, formula, &raw_args, &raw)?;
+            }
+            crate::println!("gen: registry: Lean checked the formula of {}", c.id);
+        }
+        if let Some(made) = &mut c.made {
+            // Only what this device checked counts here.
+            made.lean = !matches!(c.implementation, Implementation::Cell { .. }) && self.toolchain.prover().is_some();
+        }
         if let (Some((program, proof)), Implementation::ProvedCell { code, spec, .. }) = (&c.proof, &c.implementation) {
             if self.toolchain.prover().is_none() {
                 return Err(String::from("a proved Cell needs a prover on this device to re-check its proof"));
@@ -765,6 +839,162 @@ impl Generator {
         crate::println!("gen: asking for a spec for {id} first");
         let conversation = alloc::vec![contract::first_request(id, args, &intent)];
         contract::draft(&mut *self.backend, &mut *self.toolchain, &language, conversation)
+    }
+
+    /// What the user asked for last, in their words.
+    fn intent(&self) -> String {
+        let last = self.history.iter().rev().find(|m| m.role == "user" && m.content.contains("Intent ("));
+        let Some(line) = last.and_then(|m| m.content.lines().rev().find(|l| l.starts_with("Intent ("))) else {
+            return String::new();
+        };
+        let told = sketch::told(line);
+        String::from(told.split(". Write the screen after this tap").next().unwrap_or(&told))
+    }
+
+    /// Who is writing now, and what for.
+    fn made(&mut self, lean: bool) -> Option<Made> {
+        Some(Made { intent: self.intent(), model: self.backend.name(), lean })
+    }
+
+    /// Ask a small model for `id` as a few lines of Python, make a Cell of
+    /// it and try it. What does not work goes back to the model.
+    fn write_formula(&mut self, id: &str, args: &str) -> Result<Written, String> {
+        // A conversation of its own: behind the screens' instructions a
+        // small model goes on writing screens and calls.
+        let conversation = alloc::vec![Message { role: "user", content: formula::request(id, args, &self.intent()) }];
+        self.rewrite_formula(id, args, conversation)
+    }
+
+    fn rewrite_formula(&mut self, id: &str, args: &str, mut conversation: Vec<Message>) -> Result<Written, String> {
+        let mut works: Option<Written> = None;
+        let mut last = String::new();
+        for attempt in 1..=MAX_CELL_ATTEMPTS {
+            let reply = if self.backend.is_here() {
+                self.backend.complete_here(formula::INSTRUCTIONS, &conversation)?
+            } else {
+                self.backend.complete(formula::INSTRUCTIONS, &conversation)?
+            };
+            conversation.push(Message { role: "assistant", content: reply.clone() });
+            let feedback = match self.try_formula(id, args, &reply) {
+                Ok((formula, result, lean)) => {
+                    let unused = formula.unused();
+                    let made = self.made(lean).unwrap_or_default();
+                    let again = works.is_some();
+                    works = Some(Written {
+                        id: String::from(id), args: String::from(args), formula, result, made, conversation: conversation.clone(),
+                    });
+                    if unused.is_empty() || again {
+                        break;
+                    }
+                    format!("{} is not used. Is a step missing? Write the function again, complete", unused.join(", "))
+                }
+                Err(e) => {
+                    last = e;
+                    last.clone()
+                }
+            };
+            crate::println!("gen: formula attempt {attempt} for {id}: {feedback}");
+            if works.is_some() && attempt > 1 || formula::hopeless(&feedback) {
+                break;
+            }
+            conversation.push(Message { role: "user", content: formula::again(id, args, &feedback) });
+        }
+        works.ok_or(last)
+    }
+
+    /// The formula in `reply`, what its Cell gives for `args`, and whether
+    /// Lean has checked it.
+    fn try_formula(&mut self, id: &str, args: &str, reply: &str) -> Result<(Formula, String, bool), String> {
+        let source = formula::source_of(reply).ok_or("write one Python function, starting with def")?;
+        crate::println!("gen: the model wrote:\n{source}");
+        let formula = Formula::new(&source, args)?;
+        let (result, raw_args, raw) = function::calculate(&formula, args).map_err(|e| match e {
+            formula::Refused::Argument(why) => why,
+            formula::Refused::Answer(why) => String::from(why),
+            formula::Refused::OtherShape => String::from("the arguments do not fit"),
+        })?;
+        // The Cell ran gen's machine code; this is what the program means.
+        let meant = formula.program.run(&raw_args);
+        if meant.as_deref() != Some(&raw) {
+            return Err(format!("the Cell returned {raw}, but the program means {meant:?}"));
+        }
+        let lean = self.toolchain.prover().is_some();
+        if lean {
+            self.prove_formula(id, &formula, &raw_args, &raw)?;
+        }
+        crate::println!("gen: Cell for {id} passed its test run: {result} ({} bytes of code{})", formula.code.len(),
+            if lean { ", Lean agrees" } else { "" });
+        Ok((formula, result, lean))
+    }
+
+    /// Lean checks that the program between the formula and its Cell
+    /// calculates what gen read in the formula, and compiles it again: the
+    /// same bytes have to come out.
+    fn prove_formula(&mut self, id: &str, formula: &Formula, raw_args: &[i64], raw: &str) -> Result<(), String> {
+        let (spec, program, proof) = formula.lean((raw_args, raw));
+        let args = spec["examples"][0]["args"].to_string();
+        let proved = self.toolchain.prove(id, &program, &proof, &args, Some(&spec.to_string()))?;
+        if proved.code != formula.code {
+            return Err(String::from("the two compilers disagree about this program"));
+        }
+        if proved.expected != raw {
+            return Err(format!("the Cell returned {raw}, but Lean says {}", proved.expected));
+        }
+        Ok(())
+    }
+
+    /// The user looked at a formula: kept it, dropped it, or said what is
+    /// wrong with it.
+    fn weigh(&mut self, weighing: Weighing, intent: Intent, renderer: &mut Renderer) -> Result<Option<String>, String> {
+        let event = match &intent {
+            Intent::Action(action) => serde_json::from_str::<Value>(action)
+                .ok()
+                .filter(|v| v.pointer("/action/surfaceId").and_then(Value::as_str) == Some(permission::SYSTEM_SURFACE))
+                .and_then(|v| v.pointer("/action/name").and_then(Value::as_str).map(String::from)),
+            Intent::Text(_) | Intent::Spoken(_) => None,
+        };
+        let Weighing { mut done, mut calls, written } = weighing;
+        let id = written.id.clone();
+        match (event.as_deref(), intent) {
+            (Some(formula::KEEP), _) => {
+                crate::println!("gen: the user keeps {id}");
+                // The result they saw is the result of this call.
+                if !calls.is_empty() {
+                    calls.remove(0);
+                    done.push(json!({ "id": id, "result": serde_json::from_str::<Value>(&written.result).unwrap_or(Value::Null) }));
+                }
+                keep(written);
+                self.run_calls(done, calls, renderer)
+            }
+            (_, Intent::Text(text) | Intent::Spoken(text)) => {
+                crate::println!("gen: the user wants {id} different: {text}");
+                let Written { args, mut conversation, result, made, .. } = written;
+                conversation.push(Message { role: "user", content: format!(
+                    "For this call it gives {result}. The user looked at it and says: {text}\nWrite the whole function again, corrected."
+                ) });
+                match self.rewrite_formula(&id, &args, conversation) {
+                    Ok(mut written) => {
+                        written.made.intent = made.intent;
+                        show_formula(renderer, &written, self.japanese());
+                        self.weighing = Some(Weighing { done, calls, written });
+                        Ok(None)
+                    }
+                    Err(e) => {
+                        crate::println!("gen: no formula for {id}: {e}");
+                        sources::settings().wish(Wish { id: id.clone(), args, intent: made.intent, why: format!("{text}: {e}") });
+                        Ok(Some(self.declined(done, &calls, &id, "gen could not make this Function as the user wants it")))
+                    }
+                }
+            }
+            (event, intent @ Intent::Action(_)) => {
+                crate::println!("gen: the user does not want {id}");
+                let mut results = self.declined(done, &calls, &id, "the user looked at the calculation and did not want it");
+                if event != Some(formula::DROP) {
+                    results.push_str(&format!("\n{}", intent.told()));
+                }
+                Ok(Some(results))
+            }
+        }
     }
 
     fn generate_from(&mut self, id: &str, args: &str, draft: &Draft) -> Result<(), String> {
@@ -857,6 +1087,7 @@ impl Generator {
             // may read the clock or roll a die, so only its shape must match.
             provenance: sources::Provenance {
                 origin: None,
+                made: self.made(false),
                 examples: alloc::vec![Example { args: String::from(args), result: result.clone(), exact: false }],
                 proof: None,
             },
@@ -931,7 +1162,7 @@ impl Generator {
             },
             uses: 0,
             last_used: registry().clock,
-            provenance: sources::Provenance { origin: None, examples, proof: Some((String::from(program), String::from(proof))) },
+            provenance: sources::Provenance { origin: None, made: self.made(true), examples, proof: Some((String::from(program), String::from(proof))) },
         });
         Ok(())
     }
@@ -999,6 +1230,7 @@ impl Generator {
     pub fn anticipate(&mut self, renderer: &mut Renderer) -> Result<bool, String> {
         if self.asking.is_some()
             || self.pending.is_some()
+            || self.weighing.is_some()
             || self.offering.is_some()
             || crate::timer::ticks() < self.anticipation_retry
         {
@@ -1272,6 +1504,98 @@ fn proposals_surface(proposals: &[Proposal], ja: bool) -> String {
     .to_string()
 }
 
+/// Register what a small model wrote, now that it may stay.
+fn keep(written: Written) {
+    let Written { id, args, formula, result, made, .. } = written;
+    sources::settings().granted(&id);
+    registry().register(Function {
+        id,
+        instructions: formula.instructions(),
+        params: Vec::new(),
+        returns: Type::Object,
+        enabled: true,
+        uses: 1,
+        last_used: registry().clock,
+        provenance: sources::Provenance {
+            origin: None,
+            made: Some(made),
+            examples: alloc::vec![Example { args, result, exact: formula.certain() }],
+            proof: None,
+        },
+        implementation: Implementation::Formula(Box::new(formula)),
+    });
+}
+
+/// A formula for the user to look at: a small model makes mistakes that no
+/// check of gen's can find, such as centimetres taken for metres.
+fn show_formula(renderer: &mut Renderer, written: &Written, ja: bool) {
+    for lines in [14, 9, 5] {
+        show(renderer, &formula_surface(written, lines, ja));
+        if renderer.content_height(SCREEN_WIDTH) <= room() {
+            return;
+        }
+    }
+    crate::println!("gen: the formula of {} does not fit the screen", written.id);
+}
+
+fn formula_surface(written: &Written, most: usize, ja: bool) -> String {
+    let t = |ja_text: &'static str, en: &'static str| if ja { ja_text } else { en };
+    let values = |json_text: &str| -> String {
+        let values: serde_json::Map<String, Value> = serde_json::from_str(json_text).unwrap_or_default();
+        let values: Vec<String> = values.iter().map(|(k, v)| format!("{k} {}", v.as_str().map_or(v.to_string(), String::from))).collect();
+        values.join(", ")
+    };
+    let mut texts = alloc::vec![
+        (String::from(t("# この計算で合っていますか?", "# Is this the right calculation?")), ""),
+        (format!("{} ({})", written.id, written.made.model), "caption"),
+    ];
+    let lines = written.formula.lines();
+    texts.extend(lines.iter().take(most).map(|l| (l.clone(), "")));
+    if lines.len() > most {
+        texts.push((String::from("..."), ""));
+    }
+    texts.push((String::from(t("いまの値では", "For these values")), "caption"));
+    texts.push((format!("{} → {}", values(&written.args), values(&written.result)), ""));
+    let unused = written.formula.unused();
+    if !unused.is_empty() {
+        texts.push((format!("{} {}", t("計算に使われていない値:", "Not used in the calculation:"), unused.join(", ")), ""));
+    }
+    texts.push((String::from(t(
+        "小さなモデルが書いた式です。間違いがありえるので、確かめてください。違うときは、どう違うかを教えてください。",
+        "A small model wrote this and may be wrong, so please check it. If it is wrong, say what you mean.",
+    )), "caption"));
+    let mut components = Vec::new();
+    let mut children = Vec::new();
+    for (i, (text, variant)) in texts.into_iter().enumerate() {
+        let mut c = json!({"id": format!("t{i}"), "component": "Text", "text": text});
+        if !variant.is_empty() {
+            c["variant"] = json!(variant);
+        }
+        children.push(json!(format!("t{i}")));
+        components.push(c);
+    }
+    children.push(json!("actions"));
+    components.push(json!({"id": "actions", "component": "Row", "children": ["keep", "drop"]}));
+    for (id, label, action, variant) in [
+        ("keep", t("これで使う", "Use it"), formula::KEEP, "primary"),
+        ("drop", t("やめる", "Cancel"), formula::DROP, "default"),
+    ] {
+        components.push(json!({"id": id, "component": "Button", "variant": variant, "child": format!("{id}_label"),
+            "action": {"event": {"name": action, "context": {"function": written.id}}}}));
+        components.push(json!({"id": format!("{id}_label"), "component": "Text", "text": label}));
+    }
+    components.insert(0, json!({"id": "root", "component": "Column", "children": children}));
+    json!({
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": permission::SYSTEM_SURFACE,
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": components,
+        }
+    })
+    .to_string()
+}
+
 /// Show a contract, with as many examples as fit on the screen.
 fn show_contract(renderer: &mut Renderer, id: &str, draft: &Draft) {
     for density in 0..contract::DENSITIES {
@@ -1425,6 +1749,8 @@ fn offer_surface(c: &Candidate, ja: bool) -> String {
         t("署名を確認済み。", "Signature verified."),
         if c.kind() == "proved" {
             t("仕様を満たす証明をこの端末の Lean で検証し、", "Lean re-checks its proof here, and it")
+        } else if c.kind() == "formula" {
+            t("コードは公開された式からこの端末で作り直して一致を確認済み。", "Its code is exactly what this device makes of its published formula. It")
         } else {
             t("証明はありません。", "It has no proof. It")
         },
@@ -1437,6 +1763,17 @@ fn offer_surface(c: &Candidate, ja: bool) -> String {
     let mut instructions = c.instructions.clone();
     if instructions.chars().count() > 120 {
         instructions = instructions.chars().take(117).collect::<String>() + "...";
+    }
+    // What a formula calculates can be read; who wrote a Function, told.
+    let mut about = instructions;
+    if let Implementation::Formula(f) = &c.implementation {
+        about = f.lines().iter().take(6).map(|l| l.trim()).collect::<Vec<_>>().join("; ");
+    }
+    if let Some(made) = c.made.as_ref().filter(|m| !m.model.is_empty()) {
+        about.push_str(&format!(" {} {}", t("書いたモデル:", "Written by:"), made.model));
+        if !made.intent.is_empty() {
+            about.push_str(&format!("{} \"{}\"", t("、きっかけ:", ", for:"), made.intent));
+        }
     }
     let button = |cid: &str, label: &str, action: &str, primary: bool| {
         let mut b = json!({"id": cid, "component": "Button", "child": format!("{cid}_label"),
@@ -1451,7 +1788,7 @@ fn offer_surface(c: &Candidate, ja: bool) -> String {
                "children": ["title", "function", "about", "publisher", "reach", "checks", "use", "build", "trust", "off"]}),
         json!({"id": "title", "component": "Text", "text": t("# 機能をレジストリから取りますか?", "# Take this from a registry?")}),
         json!({"id": "function", "component": "Text", "text": c.id}),
-        json!({"id": "about", "component": "Text", "variant": "caption", "text": instructions}),
+        json!({"id": "about", "component": "Text", "variant": "caption", "text": about}),
         json!({"id": "publisher", "component": "Text", "variant": "caption", "text": format!(
             "{} {} ({})", t("発行元:", "Publisher:"), c.origin.publisher, sources::fingerprint(&c.origin.key))}),
         json!({"id": "reach", "component": "Text", "variant": "caption", "text": reach}),

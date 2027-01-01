@@ -4,6 +4,7 @@
 The kernel sends one JSON line per request over virtio-console:
   {"type": "complete", "id": 1, "system": "...", "messages": [{"role", "content"}]}
   {"type": "assemble", "id": 2, "source": "...AArch64 assembly..."}
+  {"type": "about", "id": 3}
   {"type": "registry", "id": 3}
   {"type": "registry_find", "id": 3, "function": "dice#roll"}
 and gets back:
@@ -21,6 +22,9 @@ separate kernel interface (Toolchain) so it can move on-device later.
 
 Backends:
   fake       deterministic answers for testing the loop, no network
+  small      the same for the way a small model writes (sketches, formulas)
+  llama      gen's own model in a llama.cpp server at GEN_LLAMA
+             (default http://127.0.0.1:8080)
   anthropic  the Claude API (needs `pip install anthropic` and credentials:
              `ant auth login`, or ANTHROPIC_API_KEY)
 """
@@ -440,6 +444,88 @@ def fake_complete(system, messages):
     ])
 
 
+# ------------------------------------------- a fake of gen's own small model
+
+SMALL_FORMULAS = {
+    # The first try takes cm for m; the user says so, and the second is right.
+    "bmi": ['def bmi(height_cm, weight_kg):\n    return {"bmi": round(weight_kg / height_cm ** 2, 4)}',
+            'def bmi(height_cm, weight_kg):\n    m = height_cm / 100\n    return {"bmi": round(weight_kg / m ** 2, 1)}'],
+    # The first try has a loop, which is not in the language.
+    "tip": ['def tip(bill, percent):\n    for i in range(1):\n        x = bill\n    return {"tip": x}',
+            '```python\ndef tip(bill, percent):\n    return {"tip": bill * percent / 100}\n```'],
+    "flip": ['def flip():\n    return {"side": choice(["heads", "tails"])}'],
+    "hypotenuse": ['def hypotenuse(a, b):\n    return {"c": sqrt(a ** 2 + b ** 2)}'],
+}
+
+
+def fake_small(system, messages):
+    """A model that writes sketches and formulas, as the one on the device
+    does (kernel/src/sketch.rs, formula.rs), to test that way without it."""
+    if system.startswith("You write one short Python function"):
+        tries = SMALL_FORMULAS[re.search(r"\nWrite def (\w+)\(", messages[0]["content"])[1]]
+        return tries[min(len(messages) // 2, len(tries) - 1)]
+    if system.startswith(("You write ", "You anticipate")):
+        raise RuntimeError("too much for a small model")
+    last = messages[-1]["content"]
+    if last.startswith("Function results:"):
+        return "# Result\n" + last[len("Function results:"):].strip().split("\n")[0][:200]
+    text = re.sub(r"^Intent \([^)]*\): ", "", last).lower()
+    for word, call in {
+        "bmi": '@health#bmi {"height_cm": 172, "weight_kg": 65}',
+        "tip": '@money#tip {"bill": 48, "percent": 15}',
+        "exact": '@money#tip {"bill": 48.5, "percent": 15}',
+        "coin": "@coin#flip {}",
+        "hypotenuse": '@triangle#hypotenuse {"a": 3, "b": 4}',
+        "where": "@functions#origin {}",
+    }.items():
+        if word in text:
+            return call
+    return "# You said\n" + text
+
+
+fake_small.about = {"model": "a fake small model", "dialect": "sketch"}
+fake_complete.about = {"model": "a fake model"}
+
+
+def make_llama_complete(url):
+    """gen's own model, run by llama.cpp beside QEMU instead of inside it:
+    the same weights and the same conversation, many times faster than
+    emulated cores. Start `llama-server -m MODEL.gguf -c 4096 -np 1`."""
+    import urllib.request
+
+    def complete(system, messages):
+        if system.startswith(("You write specs", "You write proof-carrying", "You write Cells")):
+            raise RuntimeError("the model on the device does not write Cells or proofs")
+        prompt = f"<bos><|turn>system\n{system.strip()}<turn|>\n"
+        for m in messages:
+            role = "model" if m["role"] == "assistant" else "user"
+            prompt += f"<|turn>{role}\n{told(m['content']).strip() if role == 'user' else m['content'].strip()}<turn|>\n"
+        body = json.dumps({"prompt": prompt + "<|turn>model\n", "n_predict": 500, "temperature": 0,
+                           "cache_prompt": True, "stop": ["<turn|>"]}).encode()
+        request = urllib.request.Request(url + "/completion", body, {"Content-Type": "application/json"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=300) as r:
+            return json.load(r)["content"]
+
+    complete.about = {"model": "Gemma 4 E2B, in llama.cpp", "dialect": "sketch"}
+    return complete
+
+
+def told(message):
+    """`sketch::told`: what the user did, in words."""
+    lines = []
+    for line in message.split("\n"):
+        if m := re.match(r"Intent \((?:typed|spoken)[^)]*\): (.*)", line):
+            line = m[1]
+        elif m := re.match(r"Intent \(A2UI action from a surface\): (.*)", line):
+            action = json.loads(m[1])["action"]
+            values = " ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in sorted(action.get("context", {}).items()))
+            line = f"User taps {action['name']}" + (f" with {values}" if values else "") \
+                + ". Write the screen after this tap, with the changed numbers."
+        lines.append(line)
+    return "\n".join(lines)
+
+
 # ----------------------------------------------------------- Claude API model
 
 def make_anthropic_complete(model):
@@ -461,6 +547,7 @@ def make_anthropic_complete(model):
             raise RuntimeError("the model declined this request")
         return "".join(b.text for b in response.content if b.type == "text")
 
+    complete.about = {"model": model}
     return complete
 
 
@@ -525,6 +612,8 @@ def serve(conn, complete):
                 if req["type"] == "assemble":
                     code = assemble(req["source"])
                     reply = {"type": "assembled", "id": req["id"], "code": code.hex()}
+                elif req["type"] == "about":
+                    reply = {"type": "about", "id": req["id"], **getattr(complete, "about", {})}
                 elif req["type"] == "hears":
                     reply = {"type": "hears", "id": req["id"], "hears": complete is fake_complete}
                 elif req["type"] == "transcribe":
@@ -588,12 +677,17 @@ def make_manual_complete(directory):
         with open(response) as f:
             return f.read()
 
+    complete.about = {"model": "whoever answered by hand"}
     return complete
 
 
 def backend(name, model="claude-opus-5-5", directory="tmp/manual"):
     if name == "fake":
         return fake_complete
+    if name == "small":
+        return fake_small
+    if name == "llama":
+        return make_llama_complete(os.environ.get("GEN_LLAMA", "http://127.0.0.1:8080").rstrip("/"))
     if name == "manual":
         return make_manual_complete(directory)
     if name == "anthropic":
@@ -632,7 +726,7 @@ def connect(address, complete):
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        raise SystemExit("usage: model_bridge.py SOCKET_PATH|tcp:HOST:PORT fake|anthropic|manual")
+        raise SystemExit("usage: model_bridge.py SOCKET_PATH|tcp:HOST:PORT fake|small|llama|anthropic|manual")
     if sys.argv[1].startswith("tcp:"):
         connect(sys.argv[1][4:], backend(sys.argv[2]))
     else:

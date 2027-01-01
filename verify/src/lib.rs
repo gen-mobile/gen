@@ -1860,6 +1860,11 @@ mod sketch_tests {
     }
 }
 
+#[path = "../../kernel/src/cell_program.rs"]
+pub mod cell_program;
+#[path = "../../kernel/src/formula.rs"]
+pub mod formula;
+
 #[path = "../../kernel/src/speech.rs"]
 pub mod speech;
 
@@ -2172,5 +2177,86 @@ mod aoc_proto_tests {
         for hz in [10_000.0, 15_000.0, 20_000.0] {
             assert!(through(hz) < full / 500.0, "{hz}");
         }
+    }
+}
+
+/// Formulas, as a small model writes them (kernel/src/formula.rs). What
+/// their Cells calculate is compared with Python and Lean by
+/// tools/formula_check.py; here is what gen refuses and keeps.
+#[cfg(test)]
+mod formula_tests {
+    use crate::formula::{hopeless, source_of, Formula, Given, Refused};
+
+    fn call(f: &Formula, args: &str) -> Result<String, Refused> {
+        let mut random = || 5 << 11;
+        let raw = f.encode(args, &mut Given { random: &mut random, today: 20_818 })?;
+        f.decode(&f.program.run(&raw).expect("no overflow"), args)
+    }
+
+    fn refused(source: &str, args: &str) -> String {
+        Formula::new(source, args).expect_err("it must be refused")
+    }
+
+    #[test]
+    fn a_formula_is_found_in_a_reply() {
+        let reply = "Here it is:\n```python\ndef f(x):\n    return {\"y\": x}\n\n```\nDone.";
+        assert_eq!(source_of(reply).as_deref(), Some("def f(x):\n    return {\"y\": x}"));
+        assert_eq!(source_of("{\"y\": 4}"), None);
+    }
+
+    #[test]
+    fn what_is_not_a_calculation_is_refused() {
+        let args = r#"{"a":3,"b":4}"#;
+        assert!(refused("def f(a, b):\n    return {\"c\": 5}", args).contains("calculate with the arguments"));
+        assert!(refused("def f(a, c):\n    return {\"c\": a}", args).contains("no argument c"));
+        assert!(refused("import os\ndef f(a):\n    return {\"c\": a}", args).len() > 3);
+        assert!(refused("def f(a, b):\n    return {\"c\": open(a)}", args).len() > 3);
+        assert!(refused("def f(a, b):\n    for i in range(3):\n        a = a + 1\n    return {\"c\": a}", args).contains("no loops"));
+        // No other way to write these would be right.
+        assert!(hopeless(&refused("def f(a, b):\n    return {\"c\": (a**2 + b**2) ** 0.5}", args)));
+        assert!(hopeless(&refused("def f(a, b):\n    return {\"c\": a ** b}", args)));
+    }
+
+    #[test]
+    fn no_answer_is_not_a_wrong_answer() {
+        let f = Formula::new("def f(a, b):\n    return {\"c\": a / b}", r#"{"a":3,"b":4}"#).unwrap();
+        assert_eq!(call(&f, r#"{"a":3,"b":4}"#).unwrap(), r#"{"c":0.75}"#);
+        assert!(matches!(call(&f, r#"{"a":3,"b":0}"#), Err(Refused::Answer(_))));
+        assert!(matches!(call(&f, r#"{"a":3}"#), Err(Refused::Argument(_))));
+    }
+
+    #[test]
+    fn a_cell_is_made_again_for_other_arguments_and_kept_as_text() {
+        let f = Formula::new("def f(a, b):\n    return {\"c\": a * b}", r#"{"a":3,"b":4}"#).unwrap();
+        let args = r#"{"a":1.25,"b":4}"#;
+        assert_eq!(call(&f, args), Err(Refused::OtherShape));
+        let wider = f.fitted(args).unwrap();
+        assert_eq!(call(&wider, args).unwrap(), r#"{"c":5}"#);
+        assert_eq!(call(&wider, r#"{"a":3,"b":4}"#).unwrap(), r#"{"c":12}"#);
+        let again = Formula::from_json(&wider.to_json()).unwrap();
+        assert_eq!(again.code, wider.code);
+        assert_ne!(again.code, f.code);
+    }
+
+    #[test]
+    fn dates_are_numbers_of_days() {
+        let args = r#"{"a":"2024-02-28","b":"2024-03-01"}"#;
+        for difference in ["b - a", "(b - a).days", "days(b) - days(a)"] {
+            let f = Formula::new(&format!("def f(a, b):\n    return {{\"days\": {difference}}}"), args).unwrap();
+            assert_eq!(call(&f, args).unwrap(), r#"{"days":2}"#);
+            assert_eq!(call(&f, r#"{"a":"2023-02-28","b":"2023-03-01"}"#).unwrap(), r#"{"days":1}"#);
+            // Not a date: the Cell does not fit, and a text has no days.
+            assert_eq!(call(&f, r#"{"a":"2023-02-29","b":"2023-03-01"}"#), Err(Refused::OtherShape));
+        }
+    }
+
+    #[test]
+    fn unused_arguments_are_named() {
+        let f = Formula::new("def f(a, age):\n    return {\"c\": a * 2}", r#"{"a":3,"age":4}"#).unwrap();
+        assert_eq!(f.unused(), ["age"]);
+        assert!(f.takes_arguments() && f.certain());
+        let coin = Formula::new("def f():\n    return {\"side\": choice([\"heads\", \"tails\"])}", "{}").unwrap();
+        assert!(!coin.takes_arguments() && !coin.certain());
+        assert_eq!(call(&coin, "{}").unwrap(), r#"{"side":"tails"}"#);
     }
 }

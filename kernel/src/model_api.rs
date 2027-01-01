@@ -36,7 +36,14 @@ pub trait ModelBackend {
         false
     }
 
-    /// The language of screens this model is asked to write.
+    /// What to call this model where gen says who wrote something.
+    fn name(&mut self) -> String {
+        String::from("an unnamed model")
+    }
+
+    /// The language of screens this model is asked to write. One that
+    /// writes sketches also writes formulas (kernel/src/formula.rs)
+    /// instead of Cells.
     fn dialect(&mut self) -> Dialect {
         Dialect::A2ui
     }

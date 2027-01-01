@@ -39,6 +39,48 @@ pub fn register_all(registry: &mut Registry) {
     });
     register_permissions(registry);
     register_registry(registry);
+    register_origin(registry);
+}
+
+/// Where the generated Functions came from: the user may ask of anything
+/// gen made who wrote it, what for, and how it calculates.
+fn register_origin(target: &mut Registry) {
+    target.register(Function {
+        id: String::from("functions#origin"),
+        instructions: String::from(
+            "Where the Functions made or pulled here came from, and how they calculate. \
+             Result: {\"functions\": [{\"id\", \"writtenBy\", \"madeFor\", \"calculation\", \"publisher\", \"checkedByLean\", \"uses\"}], \"notMade\": [string]}.",
+        ),
+        params: vec![],
+        returns: Type::Object,
+        enabled: true,
+        implementation: Implementation::Device(|_| {
+            let made: Vec<Value> = registry()
+                .iter()
+                .filter(|f| !matches!(f.implementation, Implementation::Device(_) | Implementation::External { .. }))
+                .map(|f| {
+                    let mut v = json!({ "id": f.id, "uses": f.uses });
+                    if let Some(m) = &f.provenance.made {
+                        v["writtenBy"] = json!(m.model);
+                        v["madeFor"] = json!(m.intent);
+                        v["checkedByLean"] = json!(m.lean);
+                    }
+                    if let Implementation::Formula(formula) = &f.implementation {
+                        v["calculation"] = json!(formula.lines().iter().map(|l| l.trim()).collect::<Vec<_>>().join("; "));
+                    }
+                    if let Some(origin) = &f.provenance.origin {
+                        v["publisher"] = json!(origin.publisher);
+                    }
+                    v
+                })
+                .collect();
+            let wishes: Vec<&str> = crate::registry::settings().wishes.iter().map(|w| w.id.as_str()).collect();
+            Ok(json!({ "functions": made, "notMade": wishes }).to_string())
+        }),
+        uses: 0,
+        last_used: 0,
+        provenance: Default::default(),
+    });
 }
 
 /// Settings for Function registries (kernel/src/registry.rs). Every

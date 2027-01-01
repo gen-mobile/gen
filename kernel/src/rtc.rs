@@ -97,6 +97,11 @@ pub fn local() -> (String, String, bool) {
     (time, zone, unsafe { KNOWN })
 }
 
+/// Today where the user is, in days since 1970.
+pub fn today() -> i64 {
+    (now() as i64 + offset() * 60).div_euclid(86_400)
+}
+
 /// The user's distance from UTC in minutes.
 pub fn offset() -> i64 {
     crate::guest::args().get("utc_offset").and_then(|o| o.parse::<i64>().ok()).filter(|o| o.abs() <= 14 * 60).unwrap_or(0)
