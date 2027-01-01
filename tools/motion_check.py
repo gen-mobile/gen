@@ -7,7 +7,7 @@ Then it reads the commands the body got. Needs Lean on the PATH.
 
   cargo build --manifest-path kernel/Cargo.toml
   tools/motion_check.py           # the stub body
-  tools/motion_check.py --sim     # the simulated one (pip install mujoco)
+  tools/motion_check.py --gen-motion ../gen-motion   # its simulated one (pip install mujoco)
   tools/motion_check.py --shots DIR
 """
 
@@ -46,8 +46,8 @@ class Run:
         self.control, self.log, self.record = (os.path.join(self.dir, n) for n in ("control", "log", "record"))
         open(self.control, "w").close()
         if sim:
-            import motion_body  # noqa: PLC0415
-            body = motion_body.Body(hold)
+            import gen_motion_body  # noqa: PLC0415
+            body = gen_motion_body.Body(hold)
         else:
             body = motion_stub.Stub(hold)
         sock = os.path.join(self.dir, "body.sock")
@@ -188,15 +188,17 @@ def unproved(sim, shots):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--sim", action="store_true", help="use tools/motion_body.py's body")
+    ap.add_argument("--gen-motion", metavar="DIR", help="use the simulated body of this gen-motion checkout")
     ap.add_argument("--shots", help="save the screens here")
     args = ap.parse_args()
+    if args.gen_motion:
+        sys.path.insert(0, os.path.join(args.gen_motion, "source"))
     if args.shots:
         os.makedirs(args.shots, exist_ok=True)
     failed = 0
     # Two at a time: gen must keep up with its clock.
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        for results in pool.map(lambda c: c(args.sim, args.shots), (moves, touched, held, refused, unproved)):
+        for results in pool.map(lambda c: c(args.gen_motion, args.shots), (moves, touched, held, refused, unproved)):
             for what, ok, detail in results:
                 print(f"{'ok  ' if ok else 'FAIL'} {what}" + (f" ({detail})" if not ok and detail != "" else ""))
                 failed += not ok
