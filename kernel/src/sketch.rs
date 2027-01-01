@@ -31,7 +31,12 @@ pub const MAX_LINES: usize = 18;
 /// come with the device, `made` of those it made or pulled. They come last:
 /// when one is added, the model reads only what is new, not the whole prompt.
 pub fn system_prompt(functions: &str, made: &str) -> String {
-    let prompt = PROMPT.replace("{functions}", functions.trim_end());
+    let mut prompt = PROMPT.replace("{functions}", functions.trim_end());
+    if functions.contains("camera#capture") {
+        prompt = prompt
+            .replace("\n---\nA button", "\n![Caption](photo url from a Function)\n---\nA button")
+            .replace("User: 半径4の円の面積", "User: 写真を撮って\nYou: @camera#capture {}\nUser: 半径4の円の面積");
+    }
     if made.is_empty() {
         return prompt;
     }
@@ -225,6 +230,11 @@ fn closed(text: &str) -> Option<(&str, &str)> {
     text.split_once(')')
 }
 
+/// `![caption](url)` alone on a line.
+fn image(line: &str) -> Option<(&str, &str)> {
+    line.strip_prefix("![")?.strip_suffix(')')?.split_once("](").map(|(caption, url)| (caption, url.trim()))
+}
+
 /// The buttons of a line that is nothing but `[label](name key=value)`s.
 fn buttons(line: &str) -> Option<Vec<(&str, &str, Map<String, Value>)>> {
     let mut out = Vec::new();
@@ -283,6 +293,8 @@ fn surface(reply: &str) -> String {
                 continue;
             }
             parts.push(json!({ "id": id, "component": "Row", "children": row }));
+        } else if let Some((caption, url)) = image(line) {
+            parts.push(json!({ "id": id, "component": "Image", "url": url, "description": plain(caption), "variant": "largeFeature" }));
         } else if let Some((done, label)) = check_box(line) {
             parts.push(json!({ "id": id, "component": "CheckBox", "label": plain(label), "value": done }));
         } else if line.len() >= 3 && line.bytes().all(|b| b == b'-') {
