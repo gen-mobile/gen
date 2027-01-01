@@ -1119,6 +1119,32 @@ pub fn self_test() {
     let spin = run_test("spin", guest_bytes!(guest_spin_start, guest_spin_end));
     assert_eq!(spin.0, Stop::OutOfTime, "hypervisor self-test: spin");
     timer_waits_for_a_list_register();
+    sgi_while_handling_one();
+}
+
+/// One vCPU interrupts another again while that one still handles the same
+/// SGI: it must take it once more. Linux sends one SGI for the calls it
+/// queued for another CPU, and no more until that CPU has emptied the
+/// queue, so a lost one leaves the caller waiting for ever.
+fn sgi_while_handling_one() {
+    const SGI: u32 = 1;
+    let mut vm = Vm::new(GUEST_IPA_BASE, 0);
+    if !vm.gic.as_ref().is_some_and(Distributor::is_v3) {
+        return;
+    }
+    let gic = vm.gic.as_mut().unwrap();
+    gic.write(&mut vm.ctx, 0x000, 4, 0b11);
+    gic.write_redist(0x1_0100, 4, 1 << SGI);
+    let to_vcpu_0 = (SGI as u64) << 24 | 1;
+    vgic::send_sgi(0, to_vcpu_0);
+    vgic::raise_sgis(&mut vm.ctx, 0);
+    let lr = (0..hyp::ICH_LRS).find(|&i| vm.ctx.ich_lr[i] as u32 == SGI && vm.ctx.ich_lr[i] >> 62 == 0b01).unwrap();
+    // The guest acknowledges it, and the next one comes.
+    vm.ctx.ich_lr[lr] = (vm.ctx.ich_lr[lr] & !(0b11 << 62)) | (0b10 << 62);
+    vgic::send_sgi(0, to_vcpu_0);
+    vgic::raise_sgis(&mut vm.ctx, 0);
+    assert_eq!(vm.ctx.ich_lr[lr] >> 62, 0b11, "hypervisor self-test: SGI lost while active");
+    crate::println!("gen: guest SGI while handling one: ok");
 }
 
 /// The guest's timer expires while every list register is busy (devices

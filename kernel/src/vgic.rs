@@ -157,7 +157,7 @@ pub fn raise_sgis(ctx: &mut Context, vcpu: usize) {
     let pending = SGI_PENDING[vcpu].swap(0, Ordering::AcqRel);
     let mut left = 0;
     for id in 0..16 {
-        if pending & (1 << id) != 0 && wants_private(vcpu, id) && !raise_private(ctx, vcpu, id, false) {
+        if pending & (1 << id) != 0 && wants_private(vcpu, id) && !raise_private(ctx, vcpu, id, true) {
             left |= 1 << id; // no free list register: next time
         }
     }
