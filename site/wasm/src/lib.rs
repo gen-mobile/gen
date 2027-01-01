@@ -54,6 +54,9 @@ mod gfx;
 mod isolation;
 #[path = "../../../kernel/src/model_api.rs"]
 mod model_api;
+#[path = "../../../kernel/src/motion.rs"]
+#[allow(dead_code)] // no body to move in a browser
+mod motion;
 #[path = "../../../kernel/src/permission.rs"]
 mod permission;
 #[path = "../../../kernel/src/photo.rs"]

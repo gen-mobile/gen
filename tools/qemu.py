@@ -47,6 +47,7 @@ import time
 
 import model_bridge  # noqa: E402
 import camera_stub  # noqa: E402
+import motion_stub  # noqa: E402
 import provider_stub  # noqa: E402
 
 WIDTH, HEIGHT = 360, 720
@@ -202,6 +203,9 @@ def main(argv=None):
     ap.add_argument("--mic", metavar="SOCKET",
                     help="a sound source for talking to gen (docs/voice.md): the Unix socket a "
                          "gen-mic source listens on")
+    ap.add_argument("--body", metavar="SOCKET",
+                    help="a body gen can move (docs/motion.md): 'stub' for tools/motion_stub.py's, or "
+                         "the Unix socket tools/motion_body.py listens on")
     ap.add_argument("--registry", metavar="DIR|URL",
                     help="offer Functions from this registry on a function fault (docs/registry.md)")
     ap.add_argument("--network", choices=["user"],
@@ -329,6 +333,17 @@ def main(argv=None):
             "-device", "virtio-serial-device,id=micbus,max_ports=3",
             "-chardev", f"socket,id=mic,path={args.mic}",
             "-device", "virtconsole,chardev=mic,bus=micbus.0",
+        ]
+    if args.body:
+        body_sock = args.body
+        if args.body == "stub":
+            body_sock = os.path.join(tmp, "body.sock")
+            motion_stub.listen(body_sock, motion_stub.Stub())
+        # A bus with exactly four ports marks the body's console.
+        cmd += [
+            "-device", "virtio-serial-device,id=bodybus,max_ports=4",
+            "-chardev", f"socket,id=body,path={body_sock}",
+            "-device", "virtconsole,chardev=body,bus=bodybus.0",
         ]
     if args.network:
         cmd += [

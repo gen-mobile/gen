@@ -84,20 +84,23 @@ impl State {
 
 /// What gen offers for the states among `signals` by itself, when the only
 /// model it could ask is not on this device.
-pub fn proposals(states: &[(Signal, State)], events_ahead: bool, ja: bool) -> Vec<Proposal> {
+/// A body it can move (`motion.rs`) it also offers to stretch.
+pub fn proposals(states: &[(Signal, State)], events_ahead: bool, can_move: bool, ja: bool) -> Vec<Proposal> {
     let t = |ja_text: &'static str, en: &'static str| String::from(if ja { ja_text } else { en });
+    let offer = |signal: &Signal, intent| Proposal { intent, because: signal.text.clone(), signals: alloc::vec![signal.id] };
     states
         .iter()
-        .map(|(signal, state)| Proposal {
-            intent: match state {
+        .flat_map(|(signal, state)| {
+            let stretch = can_move && matches!(state, State::ShortNight { .. });
+            let intent = match state {
                 State::ShortNight { .. } if events_ahead => {
                     t("次の予定を遅らせるメッセージの下書きを作って", "Draft a message to move my next event later")
                 }
                 State::ShortNight { .. } => t("今日を軽くするやることリストを作って", "Make a light to-do list for today"),
                 State::RacingHeart => t("3分間の呼吸のガイドを出して", "Guide me through 3 minutes of breathing"),
-            },
-            because: signal.text.clone(),
-            signals: alloc::vec![signal.id],
+            };
+            let stretch = stretch.then(|| t("両腕をゆっくり上げて伸びをさせて", "Lift my arms slowly for a stretch"));
+            [Some(intent), stretch].into_iter().flatten().map(|intent| offer(signal, intent)).collect::<Vec<_>>()
         })
         .collect()
 }

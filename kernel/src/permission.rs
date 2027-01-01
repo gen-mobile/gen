@@ -14,6 +14,8 @@
 //!   only after the user allowed it, always or only this time.
 //! - So does a sensor's (the camera): a device Function, but one that sees
 //!   the world around the user (GrapheneOS asks for sensors too).
+//! - So does a body gen can move (`ACTUATORS`, docs/motion.md): reading a
+//!   sensor is one thing, acting on the user's own limbs another.
 //! - So does every server gen connects to, each by itself
 //!   (kernel/src/https.rs): what a request says leaves the device.
 //! - Only an answer the user tapped on the system surface can allow
@@ -56,6 +58,8 @@ pub enum Kind {
     App,
     /// A device Function that reads a sensor (`SENSORS`).
     Sensor,
+    /// A device Function that moves the user's body (`ACTUATORS`).
+    Actuator,
     /// A connection to one server. Its package is the server's origin,
     /// `https://host`, so the user answers for each server by itself.
     Network,
@@ -65,14 +69,23 @@ pub enum Kind {
 /// as their mail: they ask the user first, like an app.
 pub const SENSORS: [&str; 5] = ["camera", "notifications", "mail", "calendar", "body"];
 
+/// gen's own packages that move the user's body.
+pub const ACTUATORS: [&str; 1] = ["motion"];
+
 /// The kind of a device Function of `package`.
 pub fn device_kind(package: &str) -> Kind {
-    if SENSORS.contains(&package) { Kind::Sensor } else { Kind::Core }
+    if SENSORS.contains(&package) {
+        Kind::Sensor
+    } else if ACTUATORS.contains(&package) {
+        Kind::Actuator
+    } else {
+        Kind::Core
+    }
 }
 
 /// Does this kind wait for the user's yes before its first call?
 pub fn asks_first(kind: Kind) -> bool {
-    matches!(kind, Kind::App | Kind::Sensor | Kind::Network)
+    matches!(kind, Kind::App | Kind::Sensor | Kind::Actuator | Kind::Network)
 }
 
 /// What may happen to a call right now.
@@ -146,7 +159,7 @@ impl Entry {
             (Entry::Denied, _) => Verdict::Denied,
             (Entry::Allowed | Entry::Once, _) => Verdict::Run,
             (Entry::Unset, Kind::Core | Kind::Generated) => Verdict::Run,
-            (Entry::Unset, Kind::App | Kind::Sensor | Kind::Network) => Verdict::Ask,
+            (Entry::Unset, Kind::App | Kind::Sensor | Kind::Actuator | Kind::Network) => Verdict::Ask,
         }
     }
 
@@ -250,11 +263,12 @@ mod proofs {
     const ACTIONS: [&str; 5] = [ALLOW, ALLOW_ONCE, DENY, "gen_permission_allow ", "home"];
 
     fn any_kind() -> Kind {
-        match kani::any::<u8>() % 5 {
+        match kani::any::<u8>() % 6 {
             0 => Kind::Core,
             1 => Kind::Generated,
             2 => Kind::Sensor,
             3 => Kind::Network,
+            4 => Kind::Actuator,
             _ => Kind::App,
         }
     }
@@ -327,6 +341,7 @@ mod proofs {
         kani::assume(asks_first(kind));
         let verdict = entry.verdict(kind, permissions);
         kani::cover!(verdict == Verdict::Run && kind == Kind::Sensor);
+        kani::cover!(verdict == Verdict::Run && kind == Kind::Actuator);
         kani::cover!(verdict == Verdict::Run && kind == Kind::Network);
         kani::cover!(verdict == Verdict::Ask);
         kani::cover!(verdict == Verdict::Denied);
@@ -408,6 +423,7 @@ mod proofs {
         let kind = device_kind("camera");
         kani::cover!(Entry::Unset.verdict(kind, false) == Verdict::Ask, "a new device asks before the first photo");
         assert!(asks_first(kind));
+        assert!(asks_first(device_kind("motion")));
         assert!(!asks_first(device_kind("clock")));
         assert!(!asks_first(device_kind(PERMISSIONS)));
     }

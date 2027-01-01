@@ -2174,3 +2174,90 @@ mod aoc_proto_tests {
         }
     }
 }
+
+#[path = "../../kernel/src/motion.rs"]
+pub mod motion;
+
+#[cfg(test)]
+mod motion_tests {
+    use super::motion::*;
+    use serde_json::{json, Value};
+
+    /// The spec's arithmetic (proofs/Gen/Specs/MotionStep.lean) in Rust.
+    fn cell(args: &str) -> Result<String, String> {
+        let v: Value = serde_json::from_str(args).unwrap();
+        let a = |n: &str| v[n].as_i64().unwrap();
+        let (now, pace) = (a("now"), a("pace"));
+        let holds = a("holding") == 1 && (a("felt") - now).abs() <= a("give");
+        let goal = a("want").clamp(a("low"), a("high"));
+        let next = if holds { goal.clamp(now - pace, now + pace) } else { now };
+        Ok(json!({"now": next, "force": if holds { a("force") } else { 0 }, "holding": holds as i64}).to_string())
+    }
+
+    fn body(elbow: i64, shoulder: i64) -> Angles {
+        vec![("rightElbowFlexion".into(), elbow), ("rightShoulderAbduction".into(), shoulder)]
+    }
+
+    #[test]
+    fn plans() {
+        let plan = Plan::read(r#"{"poses":[{"leftElbowFlexion":90.5},{"neckFlexion":-10}],"seconds":2}"#).unwrap();
+        assert_eq!(plan.poses, [vec![("leftElbowFlexion".to_string(), 905)], vec![("neckFlexion".to_string(), -100)]]);
+        assert_eq!(plan.least_steps, 40);
+        for bad in [
+            "[]", r#"{"poses":[]}"#, r#"{"poses":[{}]}"#, r#"{"poses":[{"ElbowFlexion":1}]}"#, r#"{"poses":[{"leftNeckFlexion":1}]}"#,
+            r#"{"poses":[{"leftElbowFlexion":1e300}]}"#, r#"{"poses":[{"leftElbowFlexion":1}],"seconds":-1}"#,
+        ] {
+            assert!(Plan::read(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Joints that start together arrive together, at the range's end.
+    #[test]
+    fn arrive_together() {
+        let mut m = Movement::default();
+        let mut at = body(0, 0);
+        m.head_for(&[("rightElbowFlexion".into(), 3000), ("rightShoulderAbduction".into(), 450)], 0, &at).unwrap();
+        let mut steps = 0;
+        while !m.commanded() {
+            for c in m.next(&at, cell).unwrap() {
+                at.iter_mut().find(|(n, _)| *n == c.joint).unwrap().1 = c.angle;
+            }
+            steps += 1;
+            assert!(steps == 24 || at.iter().all(|(_, a)| *a > 0) && at[0].1 < 1400 && at[1].1 < 450, "{steps} {at:?}");
+        }
+        assert_eq!((steps, at), (24, body(1400, 450))); // 140 degrees at 120 a second
+    }
+
+    #[test]
+    fn held_back_is_let_go() {
+        let mut m = Movement::default();
+        m.head_for(&[("rightElbowFlexion".into(), 900)], 0, &body(0, 0)).unwrap();
+        let last = (0..5).map(|_| m.next(&body(0, 0), cell).unwrap()).last().unwrap();
+        assert_eq!(last[0].force, 0);
+        assert_eq!(m.held_back(), Some("rightElbowFlexion"));
+        assert_eq!(m.next(&body(180, 0), cell).unwrap()[0].force, 0);
+    }
+
+    /// Whatever a Cell answers, no command outside the limits gets through.
+    #[test]
+    fn a_wrong_cell_moves_nothing() {
+        for answer in [
+            r#"{"now":61,"force":150,"holding":1}"#, r#"{"now":-1,"force":150,"holding":1}"#, r#"{"now":60,"force":151,"holding":1}"#,
+            r#"{"now":60,"force":150,"holding":0}"#, r#"{"now":60,"force":150}"#, r#"{"error":"OVERFLOW"}"#, "no",
+        ] {
+            let mut m = Movement::default();
+            m.head_for(&[("rightElbowFlexion".into(), 900)], 0, &body(0, 0)).unwrap();
+            assert!(m.next(&body(0, 0), |_| Ok(answer.into())).is_err(), "{answer}");
+        }
+    }
+
+    #[test]
+    fn drawing_stays_inside() {
+        let parts = parts(&json!([[-9000, -9000, 9000, 9000, 400, 100], [800, 1000, 800, 1000, 50, 50], [0, 0, 1], "x"]));
+        assert_eq!(parts.len(), 2);
+        let mut pixels = vec![7u32; 40 * 50];
+        draw(&mut pixels, 40, 10, 40, &parts);
+        assert!(pixels[..400].iter().chain(&pixels[1600..]).all(|p| *p == 7) && pixels[400..1600].iter().any(|p| *p != 7));
+        draw(&mut pixels, 40, 45, 900, &parts); // rows past the end
+    }
+}
