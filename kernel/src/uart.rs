@@ -42,7 +42,12 @@ impl Uart {
     }
 
     pub fn put_byte(&mut self, byte: u8) {
-        let at = WRITTEN.fetch_add(1, Ordering::Relaxed) % LOG_SIZE;
+        // A load and a store, not `fetch_add`: gen prints before its MMU is
+        // on, when memory counts as device memory, and there Apple's cores
+        // fault on the exclusive accesses `fetch_add` compiles to.
+        let written = WRITTEN.load(Ordering::Relaxed);
+        WRITTEN.store(written + 1, Ordering::Relaxed);
+        let at = written % LOG_SIZE;
         // SAFETY: one core writes the log; see `with_log`.
         unsafe { (*(&raw mut LOG))[at] = byte };
         if let (Some(dr), Some(fr)) = (Self::reg(DR), Self::reg(FR)) {

@@ -79,7 +79,14 @@ fn detect() -> u8 {
         }
     }
     let rev = (read(gicd + GICD_PIDR2_V2) >> 4) & 0xf;
-    if rev == 2 || rev == 1 { 2 } else { panic!("gic: unknown architecture revision {rev}") }
+    if rev == 2 || rev == 1 {
+        return 2;
+    }
+    // Nothing at the v2 offset, so the distributor is not a v2 one. Under
+    // macOS's hypervisor it is a v3 one that the CPU's ID register does not
+    // mention (docs/running.md).
+    let rev = (read(gicd + GICD_PIDR2_V3) >> 4) & 0xf;
+    if rev >= 3 { 3 } else { panic!("gic: unknown architecture revision {rev}") }
 }
 
 pub fn init() {
