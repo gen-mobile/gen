@@ -203,6 +203,15 @@ AppFunctions from 1 packages`), a request typed into gen's shell made the
 model call `createNote`, gen asked the user on its permission screen, and
 after Allow the app in the guest added the note and gen showed its title.
 
+Cut off without a shutdown, Android may find AppSearch's index damaged on
+its next start ("Unable to read header block!") and begin an empty one. The
+apps still count as indexed, so none of their functions is found (error
+1003). So what starts the bridge (`start.sh` on the `gen` partition) looks
+whether any function is offered and, if not, switches the apps off and on,
+which has them indexed again. An app installed within some ten seconds of
+the cut is forgotten with what it saved; after the first boot's install the
+bridge therefore starts only once Android has written the app down.
+
 What a real call needed:
 
 - `--user` for `cmd app_function execute-app-function`: run from init

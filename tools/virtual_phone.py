@@ -18,8 +18,8 @@ from checkouts of gen-mic and gen-camera beside this one or in
 
 --android also boots an Android guest (docs/hypervisor.md), whose apps'
 AppFunctions gen can then call. Its disk is unpacked into tmp/phone/ once, and
-Android starts from that every time: it is not shut down with the window, and
-after that it no longer finds its apps' functions. What apps save is gone too.
+what its apps save stays there. Ctrl-C shuts Android down first; closing the
+window is to Android like losing power. --android-reset starts it over.
 """
 
 import argparse
@@ -36,6 +36,7 @@ import sys
 import tempfile
 import time
 
+import adb_client
 import qemu
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -114,19 +115,52 @@ def unpack(image, out):
         disk.truncate(blocks * block)
 
 
-def android(directory, state):
+def android(directory, state, reset):
     """qemu.py's options for the Android guest whose bundle and disk image are
-    in `directory`; the disk it starts from is made in `state` the first time."""
+    in `directory`. In `state` are its disk as new, made the first time, and
+    the one it runs on, a clone of that which takes only what is written."""
     bundle = os.path.join(directory, "cf.bundle")
-    disk = os.path.join(state, "android.disk")
+    base, disk, running = (os.path.join(state, "android." + n) for n in ("base", "disk", "running"))
     images = sorted(glob.glob(os.path.join(directory, "*.simg")), key=os.path.getmtime)
-    if not os.path.exists(bundle) or not (images or os.path.exists(disk)):
+    if not os.path.exists(bundle) or not (images or os.path.exists(base)):
         sys.exit(f"phone: no Android guest in {directory}: it needs cf.bundle and a .simg (docs/hypervisor.md)")
-    if not os.path.exists(disk):
+    if not os.path.exists(base):
         print(f"phone: unpacking Android's disk from {images[-1]}", flush=True)
-        unpack(images[-1], disk + ".new")
+        unpack(images[-1], base + ".new")
+        os.replace(base + ".new", base)
+    if reset or not os.path.exists(disk):
+        subprocess.run(["cp", "-c", base, disk + ".new"], check=True)
         os.replace(disk + ".new", disk)
-    return ["--guest", bundle, "--guest-disk", disk, "--guest-disk-fresh"]
+    elif os.path.exists(running):
+        print("phone: Android was cut off last time and mends its disk as it starts "
+              "(if it does not come up: --android-reset)", flush=True)
+    open(running, "w").close()
+    return ["--guest", bundle, "--guest-disk", disk]
+
+
+def android_off(port, state, limit=15):
+    """Shut Android down, through its console and gen's debug bridge."""
+    def guest(*words):
+        device = adb_client.Device(f"127.0.0.1:{port}", timeout=5)
+        try:
+            return device.exec_out("guest", *words).decode(errors="replace")
+        finally:
+            device.sock.close()
+
+    start = time.time()
+    print("\nphone: shutting Android down, a few seconds (Ctrl-C again: at once)", flush=True)
+    try:
+        guest("type", "su 0 reboot -p")
+        heard = False
+        while "reboot: Power down" not in (said := guest("console", "2000")):
+            heard = heard or "Received sys.powerctl" in said
+            if time.time() - start > (limit if heard else 5):
+                raise TimeoutError
+            time.sleep(0.2)
+        os.remove(os.path.join(state, "android.running"))
+        print(f"phone: Android is off, after {time.time() - start:.1f} s", flush=True)
+    except (OSError, KeyboardInterrupt):
+        print("phone: Android did not shut down; it mends its disk at the next start", flush=True)
 
 
 def main():
@@ -140,6 +174,7 @@ def main():
     ap.add_argument("--picture", default="mac", help="what gen sees: mac, mac:N, image:PATH or testcard")
     ap.add_argument("--android", nargs="?", const=os.path.expanduser("~/gen-pixel8/cf"), metavar="DIR",
                     help="boot an Android guest too, from cf.bundle and the newest .simg in DIR (default ~/gen-pixel8/cf)")
+    ap.add_argument("--android-reset", action="store_true", help="start Android as new: forget what its apps saved")
     args, more = ap.parse_known_args()
 
     # However this ends, `finally` below runs.
@@ -163,7 +198,7 @@ def main():
         print("phone: no model: give --install-model once (docs/llm.md)", flush=True)
 
     if args.android:
-        command += android(args.android, args.state)
+        command += android(args.android, args.state, args.android_reset)
 
     helpers = []
     sockets = tempfile.mkdtemp()
@@ -194,7 +229,10 @@ def main():
             port = s.getsockname()[1]
         command += ["--bridge", str(port)]
         print(f"phone: debug bridge: adb connect 127.0.0.1:{port}", flush=True)
-        qemu.main(command + more)
+        qemu.main(command + more, (lambda: android_off(port, args.state)) if args.android else None)
+        if args.android:
+            print("phone: the window closed with Android running; it mends its disk at the next start. "
+                  "Ctrl-C here shuts it down first", flush=True)
     except KeyboardInterrupt:
         pass
     finally:

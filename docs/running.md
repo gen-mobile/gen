@@ -149,9 +149,12 @@ tools/virtual_phone.py                             # from then on
   directory given. The virtual machine then has 6 GiB of RAM. The model is
   ready after 17 s, and the notes app in the guest can be asked after about a
   minute (56 and 67 s). "メモを追加して、牛乳を買う" then leads to gen's permission screen,
-  and the app saves the note. Android starts afresh every time, so what its
-  apps saved is gone when the window closes.
-- Closing the window or Ctrl-C in the terminal stops the helpers too.
+  and the app saves the note, which is there again the next time.
+- Ctrl-C in the terminal shuts Android down first, which takes about five
+  seconds. Closing the window ends QEMU at once (its macOS window has no way
+  to wait): to Android, a loss of power. It then mends its disk as it starts
+  ([hypervisor.md](hypervisor.md)). `--android-reset` starts it as new.
+- Either way the helpers stop too.
 - Its disks are in `tmp/phone/`; delete `store.img` for a gen that has
   forgotten everything.
 - The window alone is `tools/qemu.py --window`. gen draws each of its pixels

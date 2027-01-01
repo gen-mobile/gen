@@ -148,7 +148,29 @@ def follow(f, serial_in, path):
                 print(f"[control] unknown command {verb}", file=sys.stderr)
 
 
-def main(argv=None):
+def typed(proc):
+    """Hand what is typed in this terminal to gen, key by key, as QEMU would
+    itself; but Ctrl-C comes to this program. Returns what undoes it."""
+    def pump():
+        while data := os.read(0, 4096):
+            try:
+                proc.stdin.write(data.replace(b"\n", b"\r"))
+                proc.stdin.flush()
+            except OSError:
+                return
+
+    threading.Thread(target=pump, daemon=True).start()
+    if not sys.stdin.isatty():
+        return lambda: None
+    import termios
+    import tty
+    before = termios.tcgetattr(0)
+    tty.setcbreak(0)
+    return lambda: termios.tcsetattr(0, termios.TCSANOW, before)
+
+
+def main(argv=None, before_stop=None):
+    """With `before_stop`, an interrupt calls that while QEMU still runs."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=3.0)
     ap.add_argument("--wait", type=float, default=1.5,
@@ -383,6 +405,19 @@ def main(argv=None):
         base = os.path.join(tmp, "serial")
         os.mkfifo(base + ".in")
         os.mkfifo(base + ".out")
+    if args.interactive and before_stop:
+        # In a session of its own, so that Ctrl-C does not reach QEMU.
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, start_new_session=True)
+        undo = typed(proc)
+        try:
+            proc.wait()
+        except BaseException:
+            before_stop()
+            raise
+        finally:
+            undo()
+            proc.terminate()
+        return
     proc = subprocess.Popen(cmd)
     if args.interactive:
         try:
