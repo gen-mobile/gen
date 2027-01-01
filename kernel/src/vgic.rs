@@ -79,7 +79,8 @@ fn private_priority(vcpu: usize, id: u32) -> u8 {
 pub mod lr3 {
     use super::*;
 
-    fn state(ctx: &Context, i: usize) -> (u32, u64) {
+    /// The interrupt in list register `i`, and its state (1: pending, 2: active).
+    pub fn state(ctx: &Context, i: usize) -> (u32, u64) {
         let v = ctx.ich_lr[i];
         (v as u32, v >> 62)
     }
@@ -129,6 +130,30 @@ pub fn raise_private(ctx: &mut Context, vcpu: usize, id: u32, event: bool) -> bo
     }
     let pr = private_priority(vcpu, id);
     if event { lr3::raise_event(ctx, id, pr) } else { lr3::raise(ctx, id, pr) }
+}
+
+/// GICv3: as `raise_private` for the virtual timer's next event, which must
+/// not wait for a free list register: its line stays up until gen masks it,
+/// so the guest would leave before its first instruction, again and again,
+/// and never free one. An interrupt that only waits makes room.
+pub fn raise_timer(ctx: &mut Context, vcpu: usize, id: u32) -> bool {
+    if raise_private(ctx, vcpu, id, true) {
+        return true;
+    }
+    if !wants_private(vcpu, id) {
+        return false;
+    }
+    let waiting = |i: &usize| lr3::state(ctx, *i).1 == 1;
+    // The highest number: a device's line is still up and is raised again.
+    let Some(slot) = (0..ICH_LRS).filter(waiting).max_by_key(|&i| lr3::state(ctx, i).0) else {
+        return false;
+    };
+    let evicted = lr3::state(ctx, slot).0;
+    if evicted < 16 {
+        SGI_PENDING[vcpu].fetch_or(1 << evicted, Ordering::AcqRel);
+    }
+    ctx.ich_lr[slot] = 0;
+    raise_private(ctx, vcpu, id, true)
 }
 
 /// SGIs sent to each vCPU and not yet raised in it.

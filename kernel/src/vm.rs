@@ -450,7 +450,7 @@ impl Vm {
             // guest would never hear from its timer again. For the same
             // reason, an expiry while the guest still handles the last one
             // is a new interrupt (`raise_event`).
-            if gic.raise_event(ctx, TIMER_IRQ) {
+            if if gic.is_v3() { vgic::raise_timer(ctx, 0, TIMER_IRQ) } else { gic.raise_event(ctx, TIMER_IRQ) } {
                 ctx.sys[sys::CNTV_CTL] |= 0b10;
             }
         }
@@ -848,7 +848,7 @@ extern "C" fn vcpu_main(v: u64) -> u64 {
     let ctx = unsafe { &mut *r.ctx.load(Ordering::Acquire) };
     while !r.park.load(Ordering::Acquire) && !VM_STOPPED.load(Ordering::Acquire) {
         let ctl = ctx.sys[sys::CNTV_CTL];
-        if ctl & 0b11 == 0b01 && ctx.sys[sys::CNTV_CVAL] <= counter() && vgic::raise_private(ctx, v, TIMER_IRQ, true) {
+        if ctl & 0b11 == 0b01 && ctx.sys[sys::CNTV_CVAL] <= counter() && vgic::raise_timer(ctx, v, TIMER_IRQ) {
             ctx.sys[sys::CNTV_CTL] |= 0b10;
         }
         vgic::raise_sgis(ctx, v);
@@ -1166,6 +1166,7 @@ pub fn self_test() {
     assert_eq!(spin.0, Stop::OutOfTime, "hypervisor self-test: spin");
     timer_waits_for_a_list_register();
     sgi_while_handling_one();
+    timer_takes_a_waiting_list_register();
 }
 
 /// One vCPU interrupts another again while that one still handles the same
@@ -1216,6 +1217,10 @@ fn timer_waits_for_a_list_register() {
     while vm.gic.as_mut().unwrap().raise(&mut vm.ctx, spi) {
         spi += 1;
     }
+    // The guest handles them all: none can make room (`vgic::raise_timer`).
+    for lr in &mut vm.ctx.ich_lr {
+        *lr = (*lr & !(0b11 << 62)) | (0b10 << 62);
+    }
     vm.ctx.sys[sys::CNTV_CTL] = 0b01; // enabled, not masked, and expired:
     vm.ctx.sys[sys::CNTV_CVAL] = 0;
     vm.raise_interrupts();
@@ -1237,6 +1242,38 @@ fn timer_waits_for_a_list_register() {
         assert_eq!(vm.ctx.ich_lr[lr] >> 62, 0b11, "hypervisor self-test: timer expiry lost while active");
     }
     crate::println!("gen: guest timer with busy list registers: ok");
+}
+
+/// The timer expires while the list registers hold an interrupt the guest
+/// handles and others that wait: the guest enters with its timer's line up
+/// and leaves again before its first instruction, so it would never empty
+/// one. A waiting one makes room, and comes back later.
+fn timer_takes_a_waiting_list_register() {
+    let mut vm = Vm::new(GUEST_IPA_BASE, 0);
+    if !vm.gic.as_ref().is_some_and(Distributor::is_v3) {
+        return;
+    }
+    let gic = vm.gic.as_mut().unwrap();
+    gic.write(&mut vm.ctx, 0x000, 4, 0b11);
+    gic.write(&mut vm.ctx, 0x104, 4, 0xffff_ffff);
+    gic.write_redist(0x1_0100, 4, 1 << TIMER_IRQ | 0xffff);
+    assert!(gic.raise(&mut vm.ctx, 37));
+    vm.ctx.ich_lr[0] = (vm.ctx.ich_lr[0] & !(0b11 << 62)) | (0b10 << 62);
+    vgic::send_sgi(0, 1);
+    vgic::send_sgi(0, 1 << 24 | 1);
+    vgic::send_sgi(0, 2 << 24 | 1);
+    vgic::raise_sgis(&mut vm.ctx, 0);
+    vm.ctx.sys[sys::CNTV_CTL] = 0b01;
+    vm.ctx.sys[sys::CNTV_CVAL] = 0;
+    vm.raise_interrupts();
+    let held = |vm: &Vm, id| vm.ctx.ich_lr.iter().any(|&lr| lr >> 62 != 0 && lr as u32 == id);
+    assert!(held(&vm, TIMER_IRQ) && held(&vm, 37), "hypervisor self-test: no room for the timer");
+    assert_eq!(vm.ctx.sys[sys::CNTV_CTL], 0b11);
+    // The guest completes the first one: the SGI that made room is back.
+    vm.ctx.ich_lr[0] = 0;
+    vm.raise_interrupts();
+    assert!((0..3).all(|id| held(&vm, id)), "hypervisor self-test: an SGI lost to the timer");
+    crate::println!("gen: guest timer among waiting interrupts: ok");
 }
 
 fn run_test(name: &str, code: &[u8]) -> (Stop, Vec<String>) {
