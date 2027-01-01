@@ -165,7 +165,7 @@ memory at its lowest rate, and each token reads more than a gigabyte.
 | --- | --- | --- |
 | Screens, Function calls | yes | when there is no local model |
 | Speech to text ([voice.md](voice.md)) | yes, if it has its ears; the sound stays on the device | when there is no local model |
-| Proposals from notifications ([anticipation.md](anticipation.md)) | yes, they stay on the device | when there is no local model |
+| Proposals from notifications, mail and the calendar ([anticipation.md](anticipation.md)) | yes, they stay on the device | when there is no local model |
 | Cells and proofs | no | if one is connected |
 
 Without a host, a Function that does not exist yet cannot be built, and gen

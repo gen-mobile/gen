@@ -1067,34 +1067,23 @@ impl Generator {
         }
         let total = found.len();
         let upcoming = upcoming_events(&found);
-        // What the body says stays on this device: without a model here,
-        // gen answers it by itself, and other models see only the rest.
-        let mut proposals = Vec::new();
-        let here = self.backend.is_here();
-        if !here && !states.is_empty() {
-            let (own, rest): (Vec<Signal>, Vec<Signal>) = found.into_iter().partition(|s| s.source == Source::Body.package());
-            found = rest;
-            let own: Vec<(Signal, State)> = own
-                .into_iter()
-                .filter_map(|signal| states.iter().find(|(id, _)| *id == signal.id).map(|(_, state)| (signal, *state)))
-                .collect();
-            proposals = body::proposals(&own, !upcoming.is_empty(), ja);
-        }
+        // No model is told what the body says: gen answers that by itself.
+        let (own, found): (Vec<Signal>, Vec<Signal>) = found.into_iter().partition(|s| s.source == Source::Body.package());
+        let own: Vec<(Signal, State)> = own
+            .into_iter()
+            .filter_map(|signal| states.iter().find(|(id, _)| *id == signal.id).map(|(_, state)| (signal, *state)))
+            .collect();
+        let mut proposals = body::proposals(&own, !upcoming.is_empty(), ja);
         if !found.is_empty() {
             let (now, _, known) = crate::rtc::local();
             let request = anticipate::request(&found, known.then_some(now.as_str()), &upcoming);
             let message = [Message { role: "user", content: request }];
-            let reply = if here {
-                self.backend.complete_here(anticipate::SYSTEM_PROMPT, &message)
-            } else {
-                self.backend.complete(anticipate::SYSTEM_PROMPT, &message)
-            };
-            match reply {
+            match self.backend.complete(anticipate::SYSTEM_PROMPT, &message) {
                 Ok(reply) => proposals.extend(anticipate::parse(&reply, &found)),
                 Err(e) => {
                     // No model now: these signals wait for the next look
                     // instead of being lost.
-                    for (source, before) in read.into_iter().filter(|(source, _)| here || *source != Source::Body) {
+                    for (source, before) in read.into_iter().filter(|(source, _)| *source != Source::Body) {
                         signals::reconsider(source, before);
                     }
                     self.anticipation_retry = crate::timer::ticks() + ANTICIPATION_RETRY_TICKS;
@@ -1348,8 +1337,8 @@ fn permission_surface(package: &str, call: &Value, ja: bool) -> String {
                 "gen gives new and upcoming events to the model and suggests what you may want to do. Nothing runs until you tap a suggestion.",
             ),
             Source::Body => t(
-                "心拍と睡眠の記録を、証明済みの計算で「睡眠が5時間未満」のような短い状態に変え、やりたそうなことを提案します。記録も状態も、外のモデルには渡しません。",
-                "A proved calculation turns your heart rate and sleep into short states like \"slept less than 5 hours\", and gen suggests what you may want to do. No model outside this device gets the records or the states.",
+                "心拍と睡眠の記録を、証明済みの計算で「睡眠が5時間未満」のような短い状態に変え、やりたそうなことを提案します。記録も状態も、どのモデルにも渡しません。",
+                "A proved calculation turns your heart rate and sleep into short states like \"slept less than 5 hours\", and gen suggests what you may want to do. No model gets the records or the states.",
             ),
         })
     } else if package == registry_net::origin() && registry().get(id).is_none() {

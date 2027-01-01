@@ -105,7 +105,7 @@ def check_mail_and_calendar(shot):
 
 def check_body(shot):
     """Made-up minutes of a body become a state only through a proved Cell,
-    and neither they nor the state reach the model outside gen."""
+    and neither they nor the state reach the model."""
     minute = int(time.time()) // 60
     with tempfile.TemporaryDirectory() as tmp:
         seen = os.path.join(tmp, "requests.jsonl")
@@ -142,7 +142,7 @@ def check_body(shot):
             # spec and a made-up minute.
             cell = [r for r in requests if r["system"].startswith("You write proof-carrying Cells")]
             rest = json.dumps([r for r in requests if r not in cell], ensure_ascii=False)
-            b.check("the model outside saw the calendar", "定例会議" in rest)
+            b.check("the model saw the calendar", "定例会議" in rest)
             leaks = [w for w in ("body", "shortNight", "racingHeart", "睡眠", "心拍", "less than 5", "bpm") if w in rest]
             b.check("and nothing of the body", not leaks, ", ".join(leaks))
             b.check("the Cell was written from made-up minutes",
