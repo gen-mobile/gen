@@ -2,7 +2,8 @@
 //! `present` shows it.
 //!
 //! Two backends: virtio-gpu in 2D mode (QEMU; one framebuffer in RAM, shown
-//! on scanout 0), and a framebuffer the bootloader left scanning out
+//! on scanout 0, twice as large if the host's screen has room, as the window of
+//! `tools/qemu.py --window` does), and a framebuffer the bootloader left scanning out
 //! (`board::FRAMEBUFFER`, phones), which gen fills by scaling its buffer up
 //! by a whole factor and centering it.
 
@@ -10,14 +11,17 @@ use alloc::alloc::{alloc_zeroed, Layout};
 use core::mem::size_of;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+use crate::board::Framebuffer;
 use crate::virtio::{Buf, Device, Queue, DEVICE_GPU};
 
+const CMD_GET_DISPLAY_INFO: u32 = 0x0100;
 const CMD_RESOURCE_CREATE_2D: u32 = 0x0101;
 const CMD_SET_SCANOUT: u32 = 0x0103;
 const CMD_RESOURCE_FLUSH: u32 = 0x0104;
 const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 const RESP_OK_NODATA: u32 = 0x1100;
+const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 const FORMAT_B8G8R8X8: u32 = 2;
 const RESOURCE_ID: u32 = 1;
 
@@ -85,6 +89,13 @@ struct Flush {
     _pad: u32,
 }
 
+#[repr(C)]
+struct DisplayInfo {
+    header: Header,
+    /// Each display's place and size, and whether it is on.
+    displays: [(Rect, [u32; 2]); 16],
+}
+
 fn bytes_of<T>(value: &T) -> &[u8] {
     // SAFETY: T is a plain #[repr(C)] command struct.
     unsafe { core::slice::from_raw_parts(value as *const T as *const u8, size_of::<T>()) }
@@ -94,9 +105,28 @@ fn header(kind: u32) -> Header {
     Header { kind, ..Header::default() }
 }
 
+fn full(screen: &Framebuffer) -> Rect {
+    Rect { x: 0, y: 0, width: screen.width, height: screen.height }
+}
+
+/// 2 if the host's screen is at least twice `width` x `height`, else 1.
+fn scale(device: &Device, control: &mut Queue, width: u32, height: u32) -> u32 {
+    let mut info = DisplayInfo {
+        header: Header::default(),
+        displays: [(Rect { x: 0, y: 0, width: 0, height: 0 }, [0; 2]); 16],
+    };
+    // SAFETY: DisplayInfo is plain data; the device writes it whole.
+    let bytes = unsafe { core::slice::from_raw_parts_mut(&mut info as *mut DisplayInfo as *mut u8, size_of::<DisplayInfo>()) };
+    control.request(device, &mut [Buf::Out(bytes_of(&header(CMD_GET_DISPLAY_INFO))), Buf::In(bytes)]);
+    let screen = info.displays[0].0;
+    let fits = info.header.kind == RESP_OK_DISPLAY_INFO && screen.width >= 2 * width && screen.height >= 2 * height;
+    if fits { 2 } else { 1 }
+}
+
 enum Backend {
-    Virtio { device: Device, control: Queue },
-    Framebuffer(crate::board::Framebuffer),
+    /// `screen` is what the host shows: gen's own buffer, or a larger one.
+    Virtio { device: Device, control: Queue, screen: Framebuffer },
+    Framebuffer(Framebuffer),
 }
 
 /// gen's own pixel buffer while it is on a virtio-gpu scanout: (address,
@@ -142,27 +172,33 @@ impl Gpu {
     fn virtio(width: u32, height: u32) -> Option<Gpu> {
         let device = Device::find(DEVICE_GPU)?;
         device.begin_init();
-        let control = device.queue(0, 16);
+        let mut control = device.queue(0, 16);
         device.finish_init();
 
         let bytes = (width * height * 4) as usize;
         // SAFETY: non-zero size; the framebuffer lives for the kernel's lifetime.
         let pixels = unsafe { alloc_zeroed(Layout::from_size_align(bytes, 4096).ok()?) } as *mut u32;
-        let mut gpu = Gpu { backend: Backend::Virtio { device, control }, width, height, pixels };
-
-        let full = gpu.full();
+        let scale = scale(&device, &mut control, width, height);
+        let mut screen = Framebuffer { base: pixels as usize, width: width * scale, height: height * scale, stride: width * scale * 4 };
+        let bytes = (screen.stride * screen.height) as usize;
+        if scale > 1 {
+            // SAFETY: as above.
+            screen.base = unsafe { alloc_zeroed(Layout::from_size_align(bytes, 4096).ok()?) } as usize;
+        }
+        let full = full(&screen);
+        let mut gpu = Gpu { backend: Backend::Virtio { device, control, screen }, width, height, pixels };
         gpu.command(&Create2d {
             header: header(CMD_RESOURCE_CREATE_2D),
             resource_id: RESOURCE_ID,
             format: FORMAT_B8G8R8X8,
-            width,
-            height,
+            width: full.width,
+            height: full.height,
         });
         gpu.command(&AttachBacking {
             header: header(CMD_RESOURCE_ATTACH_BACKING),
             resource_id: RESOURCE_ID,
             nr_entries: 1,
-            addr: pixels as u64,
+            addr: screen.base as u64,
             length: bytes as u32,
             _pad: 0,
         });
@@ -178,17 +214,13 @@ impl Gpu {
         Some(gpu)
     }
 
-    fn full(&self) -> Rect {
-        Rect { x: 0, y: 0, width: self.width, height: self.height }
-    }
-
     fn command<T>(&mut self, cmd: &T) {
         let mut response = Header::default();
         // SAFETY: Header is plain data; the device writes it whole.
         let response_bytes = unsafe {
             core::slice::from_raw_parts_mut(&mut response as *mut Header as *mut u8, size_of::<Header>())
         };
-        let Backend::Virtio { device, control } = &mut self.backend else {
+        let Backend::Virtio { device, control, .. } = &mut self.backend else {
             unreachable!("virtio-gpu command without virtio-gpu");
         };
         control.request(device, &mut [Buf::Out(bytes_of(cmd)), Buf::In(response_bytes)]);
@@ -203,13 +235,19 @@ impl Gpu {
 
     /// Show what was drawn.
     pub fn present(&mut self) {
-        if let Backend::Framebuffer(fb) = self.backend {
-            let (width, height) = (self.width, self.height);
-            crate::framebuffer::blit_scaled(&fb, self.pixels(), width, height);
-            crate::framebuffer::show();
-            return;
+        let (width, height) = (self.width, self.height);
+        let screen = match self.backend {
+            Backend::Framebuffer(fb) => {
+                crate::framebuffer::blit_scaled(&fb, self.pixels(), width, height);
+                crate::framebuffer::show();
+                return;
+            }
+            Backend::Virtio { screen, .. } => screen,
+        };
+        if screen.width > width {
+            crate::framebuffer::blit_scaled(&screen, self.pixels(), width, height);
         }
-        let full = self.full();
+        let full = full(&screen);
         self.command(&Transfer2d {
             header: header(CMD_TRANSFER_TO_HOST_2D),
             rect: full,
