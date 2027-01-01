@@ -11,6 +11,8 @@ Examples:
   tools/qemu.py --model manual --control tmp/ctl  # you are the model; drive
                                                   # QEMU by appending to tmp/ctl
   tools/qemu.py --gic 3                          # with a GICv3, like a phone SoC
+  tools/qemu.py --accel hvf --model fake         # on an Apple silicon Mac's own
+                                                  # cores (docs/running.md)
   tools/qemu.py --guest guest.bundle --seconds 30 # boot a guest under gen's
                                                   # hypervisor (docs/hypervisor.md)
   tools/qemu.py --model fake --provider stub      # with the stub external
@@ -170,8 +172,11 @@ def main():
                     help="file of commands to follow until 'quit' (see above)")
     ap.add_argument("--disk",
                     help="raw disk image for the Store (created if missing)")
-    ap.add_argument("--gic", choices=["2", "3"], default="2",
-                    help="interrupt controller version (QEMU virt gic-version)")
+    ap.add_argument("--accel", choices=["tcg", "hvf"], default="tcg",
+                    help="tcg: emulate every instruction; hvf: run on this Mac's own cores "
+                         "(Apple silicon; implies --gic 3)")
+    ap.add_argument("--gic", choices=["2", "3"],
+                    help="interrupt controller version (QEMU virt gic-version; default 2)")
     ap.add_argument("--el2", action="store_true",
                     help="start the kernel at EL2, as a phone's bootloader does on pKVM devices")
     ap.add_argument("--guest",
@@ -202,6 +207,9 @@ def main():
     ap.add_argument("--bridge", type=int, metavar="PORT",
                     help="serve gen's debug bridge (adb) on 127.0.0.1:PORT")
     args = ap.parse_args()
+    if args.accel == "hvf" and args.gic == "2":
+        ap.error("--accel hvf has no GICv2")
+    args.gic = args.gic or ("3" if args.accel == "hvf" else "2")
     if args.guest or args.guest_initrd:
         args.el2 = True
     if args.local_model or args.model_disk:
@@ -248,11 +256,15 @@ def main():
             model_bridge.serve(conn, complete)
 
         threading.Thread(target=accept, daemon=True).start()
+    if args.accel == "hvf":
+        cpu = ["-accel", "hvf", "-cpu", "host"]  # no semihosting there
+    else:
+        cpu = ["-cpu", "cortex-a710" if args.local_model or args.model_disk else "cortex-a72", "-semihosting"]
     cmd = [
         "qemu-system-aarch64",
         "-machine", f"virt,gic-version={args.gic}" + (",virtualization=on" if args.el2 else ""),
         # At EL2 gen also keeps guest RAM past its own (docs/hypervisor.md).
-        "-cpu", "cortex-a710" if args.local_model or args.model_disk else "cortex-a72", "-m", memory, "-smp", str(args.smp), "-semihosting", "-display", "none",
+        *cpu, "-m", memory, "-smp", str(args.smp), "-display", "none",
         "-serial", "stdio" if args.interactive else "pipe:" + os.path.join(tmp, "serial"),
         "-monitor", "none",
         "-global", "virtio-mmio.force-legacy=false",

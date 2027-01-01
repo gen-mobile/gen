@@ -78,6 +78,44 @@ The Store keeps at most 32 generated Cells. On each save the least recently
 used ones beyond that are evicted; a later call brings them back through a
 function fault.
 
+## On a Mac's own cores
+
+On an Apple silicon Mac, `--accel hvf` runs gen on the Mac's own cores
+through macOS's hypervisor instead of emulating every instruction. It needs
+no special build:
+
+```sh
+tools/qemu.py --accel hvf --model fake --interactive
+tools/qemu.py --accel hvf --local-model model.gguf --control tmp/ctl
+tools/qemu.py --accel hvf --model-disk model.disk --control tmp/ctl
+```
+
+Measured on an Apple M4 (macOS 26.3, QEMU 11.1.4), debug build:
+
+| | M4, `--accel hvf` | Pixel 8 |
+| --- | --- | --- |
+| Start to the home screen, fake model | 0.7–0.8 s | |
+| Start to a model that is ready, `--model-disk` | 9.4–9.9 s | 45 s |
+| of that: reading, checking, instructions | 3 s, 1 s, 4 s | 2 s, 3 s, 20 s |
+| "買い物リストを作って" | 2.2–2.5 s (95 tokens) | 4.6 s (a shorter answer) |
+| Writes, after the first word | 41–45 tokens/s | 9.5 tokens/s |
+
+Without a model the emulated machine is as quick to start: that time is
+mostly the self-tests waiting for the timer.
+
+What differs from the emulated machine:
+
+- The interrupt controller is a GICv3; there is no GICv2. gen's own choice
+  of timer works.
+- `--el2` works on the M4, and with it gen's hypervisor self-test, the
+  worker cores and the model. Older chips were not tried.
+- There is no semihosting, so a panic does not end QEMU: gen prints the
+  reason on the serial console, then an undefined instruction (the exit
+  call), and stops.
+- The cores are stricter than QEMU's. With the MMU off they fault on atomic
+  read-modify-write instructions, so code that runs before `mmu::init` must
+  not use them.
+
 ## More
 
 - Drive gen from the host with `adb` (screenshots, taps, typing, memory):
