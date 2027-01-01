@@ -257,7 +257,7 @@ impl Stage {
 
     fn open(ram: &'static mut [u8]) -> Result<Stage, String> {
         let session = open(ram)?;
-        let system = sketch::system_prompt(&crate::generator::function_list());
+        let system = crate::generator::sketch_prompt();
         Ok(Stage::Warm { session, system, since: crate::timer::ticks() })
     }
 

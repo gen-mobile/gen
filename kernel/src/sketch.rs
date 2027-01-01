@@ -27,9 +27,15 @@ pub const MODEL: &str = "Gemma 4 E2B";
 /// More lines than fit on the screen are dropped.
 pub const MAX_LINES: usize = 18;
 
-/// What the model is told; `functions` is the Generator's list.
-pub fn system_prompt(functions: &str) -> String {
-    PROMPT.replace("{functions}", functions.trim_end())
+/// What the model is told; `functions` is the Generator's list of those that
+/// come with the device, `made` of those it made or pulled. They come last:
+/// when one is added, the model reads only what is new, not the whole prompt.
+pub fn system_prompt(functions: &str, made: &str) -> String {
+    let prompt = PROMPT.replace("{functions}", functions.trim_end());
+    if made.is_empty() {
+        return prompt;
+    }
+    format!("{prompt}\n\nFunctions made on this phone; call them when they fit:\n{}", made.trim_end())
 }
 
 const PROMPT: &str = r##"You are gen, a phone without apps. The user types or taps, and you answer with either a screen or a Function call, nothing else.
