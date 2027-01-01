@@ -19,6 +19,7 @@ mod appfunctions;
 mod blk;
 #[cfg(feature = "board-pixel8")]
 mod bigcore;
+mod calendar;
 mod camera;
 mod board;
 mod cell;
@@ -62,6 +63,7 @@ mod permission;
 mod photo;
 mod png;
 mod model;
+mod model_api;
 mod mic;
 mod net;
 mod nic;

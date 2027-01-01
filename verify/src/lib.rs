@@ -7,6 +7,26 @@ pub mod isolation;
 #[path = "../../kernel/src/stage2.rs"]
 pub mod stage2;
 
+#[path = "../../kernel/src/calendar.rs"]
+pub mod calendar;
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::calendar::*;
+
+    #[test]
+    fn dates_and_zones() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(1_709_210_096), "2024-02-29T12:34:56Z");
+        // The evening before in UTC is New Year's Day in Japan.
+        let eve = 1_798_729_200;
+        assert_eq!(utc(eve), "2026-12-31T15:00:00Z");
+        assert_eq!(local(eve, 540), ("2027-01-01 00:00 Friday".into(), "UTC+09:00".into()));
+        assert_eq!(local(eve, -210), ("2026-12-31 11:30 Thursday".into(), "UTC-03:30".into()));
+        assert_eq!(local(eve, 0).1, "UTC");
+    }
+}
+
 #[path = "../../kernel/src/s2mpu.rs"]
 pub mod s2mpu;
 

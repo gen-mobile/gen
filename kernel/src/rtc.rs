@@ -5,9 +5,9 @@
 //! built, and a name server whose certificate was verified corrects it
 //! (`correct`). gen never sets the chip.
 
-use alloc::format;
 use alloc::string::String;
 
+use crate::calendar::{self, utc};
 use crate::date::believable;
 
 /// The date when the CPU's counter was 0.
@@ -93,34 +93,7 @@ pub fn iso8601() -> String {
 /// than a guess.
 pub fn local() -> (String, String, bool) {
     let offset = crate::guest::args().get("utc_offset").and_then(|o| o.parse::<i64>().ok()).filter(|o| o.abs() <= 14 * 60).unwrap_or(0);
-    let secs = now().saturating_add_signed(offset * 60);
-    let time = utc(secs);
-    // 1970-01-01 was a Thursday.
-    let day = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"][(secs / 86_400 % 7) as usize];
-    let zone = match offset {
-        0 => String::from("UTC"),
-        o => format!("UTC{}{:02}:{:02}", if o < 0 { '-' } else { '+' }, o.abs() / 60, o.abs() % 60),
-    };
+    let (time, zone) = calendar::local(now(), offset);
     // SAFETY: as in `set`.
-    (format!("{} {} {day}", &time[..10], &time[11..16]), zone, unsafe { KNOWN })
-}
-
-fn utc(secs: u64) -> String {
-    let (days, rem) = (secs / 86_400, secs % 86_400);
-    // Civil-from-days, after Howard Hinnant's algorithm.
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        rem / 60 % 60,
-        rem % 60
-    )
+    (time, zone, unsafe { KNOWN })
 }
