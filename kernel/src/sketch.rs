@@ -48,7 +48,7 @@ Plain text
 - list item
 [Button label](name key="value")
 ---
-A button sends its name and values back to you when tapped, and you write the next screen. Only buttons send; checklist items are ticked without you. Put what you must remember into the button's values. No links, tables or code.
+A button sends its name and values back to you when tapped, and you write the next screen. Only buttons send; checklist items are ticked without you: never offer a choice as a checklist. Put what you must remember into the button's values. No links, tables or code.
 
 A FUNCTION CALL is one line and nothing else, no heading and no text:
 @package#name {"key": value}
@@ -87,6 +87,19 @@ You:
 - [ ] スパゲッティ 200g
 - [ ] トマト缶
 - [ ] にんにく
+User: 本を読みたい
+You:
+# 本を読みたい
+どんな本にしますか?
+[小説](book kind=小説)
+[歴史](book kind=歴史)
+[科学](book kind=科学)
+User taps book with kind=歴史. You:
+# 歴史の本
+どの時代が好きですか?
+[古代](era kind=古代)
+[戦国](era kind=戦国)
+[近代](era kind=近代)
 User: keep score, home and away
 You:
 # Score
@@ -97,7 +110,9 @@ User taps home with home=0 away=0. You:
 # Score
 Home 1
 Away 0
-[Home +1](home home=1 away=0) [Away +1](away home=1 away=0)"##;
+[Home +1](home home=1 away=0) [Away +1](away home=1 away=0)
+User: 来週の予定は?
+You: @calendar#list {}"##;
 
 /// What the user did, in the words of the prompt's examples: a small model
 /// shown the JSON of a tap repeats the old screen instead of changing it.
@@ -122,7 +137,10 @@ fn tapped(action: &str) -> Option<String> {
     for (i, (key, value)) in action["context"].as_object().into_iter().flatten().enumerate() {
         out.push_str(&format!("{}{key}={value}", if i == 0 { " with " } else { " " }));
     }
-    out.push_str(". Write the screen after this tap, with the changed numbers.");
+    // A counter stays on its screen; a choice leads to another one. Asked for
+    // "the changed numbers", the model repeats the choices.
+    let counts = action["context"].as_object().is_some_and(|c| !c.is_empty() && c.values().all(Value::is_number));
+    out.push_str(if counts { ". Write the screen after this tap, with the changed numbers." } else { ". Write the next screen." });
     Some(out)
 }
 
