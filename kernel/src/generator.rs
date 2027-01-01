@@ -1840,7 +1840,7 @@ fn internal(id: &str) -> bool {
 
 /// Every enabled Function as the model sees it, one line each:
 /// `- id(arguments): instructions`.
-fn function_list() -> String {
+pub fn function_list() -> String {
     let (device, made) = function_lists();
     device + &made
 }
