@@ -13,8 +13,8 @@ window, or Ctrl-C here, stops everything. Other options go to tools/qemu.py.
 
 The model (docs/llm.md; with its ears for speech, docs/voice.md) is copied
 into tmp/phone/ once, next to the disk. The microphone and the camera come
-from checkouts of gen-mic and gen-camera beside this one, or from
---gen-mic and --gen-camera.
+from checkouts of gen-mic and gen-camera beside this one or in
+~/gen-pixel8/, or from --gen-mic and --gen-camera.
 """
 
 import argparse
@@ -56,16 +56,21 @@ def microphone(sound):
     return f"mac:{number}"
 
 
+def checkout(name):
+    """Where the repository `name` is checked out, or where it is missed first."""
+    places = [os.path.join(place, name) for place in (os.path.dirname(ROOT), os.path.expanduser("~/gen-pixel8"))]
+    return next(filter(os.path.isdir, places), places[0])
+
+
 def main():
-    beside = os.path.dirname(ROOT)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                                  allow_abbrev=False)
     ap.add_argument("--install-model", metavar="GGUF", help="the model to install (docs/llm.md)")
     ap.add_argument("--state", default=os.path.join(ROOT, "tmp", "phone"), help="where its disks are kept")
-    ap.add_argument("--gen-mic", default=os.path.join(beside, "gen-mic"), metavar="DIR")
-    ap.add_argument("--gen-camera", default=os.path.join(beside, "gen-camera"), metavar="DIR")
+    ap.add_argument("--gen-mic", default=checkout("gen-mic"), metavar="DIR")
+    ap.add_argument("--gen-camera", default=checkout("gen-camera"), metavar="DIR")
     ap.add_argument("--sound", default="mac", help="what gen hears: mac (the input chosen in System Settings), mac:N, or wav:PATH")
-    ap.add_argument("--picture", default="mac", help="gen-camera's input")
+    ap.add_argument("--picture", default="mac", help="what gen sees: mac, mac:N, image:PATH or testcard")
     args, more = ap.parse_known_args()
 
     # However this ends, `finally` below runs.
