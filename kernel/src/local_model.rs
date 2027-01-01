@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::isolation::{BLOCK_1G, GUEST_HIGH_START};
 use crate::model::{Dialect, Message, ModelBackend};
 use crate::overlay::{Storage, SECTOR};
-use crate::{anticipate, sketch, smp};
+use crate::{anticipate, formula, sketch, smp};
 
 /// Tokens the model keeps in mind: the system prompt, the conversation and
 /// its reply.
@@ -40,8 +40,6 @@ pub struct Local {
     /// Held while the model gets ready.
     #[cfg(feature = "board-pixel8")]
     fast: Option<crate::zuma::Fast>,
-    /// What the weights call themselves.
-    name: String,
     /// For what this model is not asked to do.
     host: Option<Box<dyn ModelBackend>>,
 }
@@ -322,7 +320,7 @@ impl Local {
             return None;
         }
         let later = crate::guest::args().get("model") == Some("later");
-        Some(Local { stage: if later { Stage::Later(ram) } else { Stage::Look(ram) }, name: String::new(), host: host.take(),
+        Some(Local { stage: if later { Stage::Later(ram) } else { Stage::Look(ram) }, host: host.take(),
             #[cfg(feature = "board-pixel8")]
             fast: None,
         })
@@ -412,8 +410,10 @@ fn shortened(text: &str) -> String {
 
 impl ModelBackend for Local {
     fn complete(&mut self, system: &str, messages: &[Message]) -> Result<String, String> {
-        if system == anticipate::SYSTEM_PROMPT && self.is_here() {
-            return self.complete_here(system, messages);
+        // What gen asks beside the conversation: what the signals mean, how
+        // to calculate something.
+        if [anticipate::SYSTEM_PROMPT, formula::INSTRUCTIONS].contains(&system) && self.session().is_some() {
+            return self.reply(system, messages, true, &mut |_| true);
         }
         match &mut self.host {
             Some(host) => host.complete(system, messages),
@@ -421,26 +421,9 @@ impl ModelBackend for Local {
         }
     }
 
-    fn complete_here(&mut self, system: &str, messages: &[Message]) -> Result<String, String> {
-        if self.session().is_none() {
-            return Err(String::from("the model on this device is not ready"));
-        }
-        // What gen asks beside the conversation: how to calculate
-        // something, what the signals mean.
-        self.reply(system, messages, true, &mut |_| true)
-    }
-
-    fn is_here(&mut self) -> bool {
-        let here = self.session().is_some();
-        if here && self.name.is_empty() {
-            self.name = format!("{}, on this device", sketch::MODEL);
-        }
-        here
-    }
-
     fn name(&mut self) -> String {
-        if self.is_here() {
-            return self.name.clone();
+        if self.session().is_some() {
+            return format!("{}, on this device", sketch::MODEL);
         }
         self.host.as_mut().map_or(String::from("no model"), |h| h.name())
     }

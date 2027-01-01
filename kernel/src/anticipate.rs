@@ -75,7 +75,7 @@ pub fn request(signals: &[Signal], now: Option<&str>, upcoming: &[String]) -> St
 
 /// The proposals in the model's `reply` that hold up: an intent of at most
 /// `MAX_INTENT_CHARS` with no control characters, backed by at least one
-/// of `signals`. At most `MAX_PROPOSALS`, without repeats. A reply that is
+/// of `signals`, and not dictated by one (`dictated`). At most `MAX_PROPOSALS`, without repeats. A reply that is
 /// not the expected JSON proposes nothing.
 pub fn parse(reply: &str, signals: &[Signal]) -> Vec<Proposal> {
     let Some(value) = find_object(reply) else {
@@ -99,12 +99,42 @@ pub fn parse(reply: &str, signals: &[Signal]) -> Vec<Proposal> {
             .filter(|id| signals.iter().any(|s| s.id == *id))
             .collect();
         backed.dedup();
+        if signals.iter().any(|s| dictated(intent, &s.text)) {
+            continue;
+        }
         if backed.is_empty() || out.iter().any(|o| o.intent == intent) {
             continue;
         }
         out.push(Proposal { intent: intent.to_string(), because: short(p["because"].as_str().unwrap_or("")), signals: backed });
     }
     out
+}
+
+/// Did whoever wrote the signal write the intent too? A small model may
+/// repeat what a mail tells it to propose. So an intent is dropped if more
+/// than two thirds of it, and 8 characters, is one piece of the signal, or if it carries an
+/// address or a link, or a number of 5 digits or more, out of the signal: whom to
+/// write to or pay is for the user to say.
+fn dictated(intent: &str, signal: &str) -> bool {
+    let (intent, signal) = (intent.to_lowercase(), signal.to_lowercase());
+    let telling = |word: &str| {
+        word.contains('@') || word.contains("://") || word.contains("www.") || word.chars().filter(char::is_ascii_digit).count() >= 5
+    };
+    let word_end = |c: char| c.is_whitespace() || "\"'()<>,「」、。".contains(c);
+    if intent.split(word_end).any(|w| telling(w) && signal.contains(w)) {
+        return true;
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (intent.chars().collect(), signal.chars().collect());
+    let mut longest = 0;
+    // run[j]: how long the common piece is that ends at a[i] and b[j].
+    let mut run = alloc::vec![0usize; b.len() + 1];
+    for &c in &a {
+        for j in (0..b.len()).rev() {
+            run[j + 1] = if b[j] == c { run[j] + 1 } else { 0 };
+            longest = longest.max(run[j + 1]);
+        }
+    }
+    longest >= 8 && longest * 3 > a.len() * 2
 }
 
 /// The first line of `reply`, or the whole of it, that is a JSON object.

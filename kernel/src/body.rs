@@ -82,8 +82,9 @@ impl State {
     }
 }
 
-/// What gen offers for the states among `signals` by itself, when the only
-/// model it could ask is not on this device.
+/// What gen offers for each state. No model is asked: none needs to know,
+/// and for so few states gen's own list did better than the small model
+/// on the device (docs/anticipation.md).
 pub fn proposals(states: &[(Signal, State)], events_ahead: bool, ja: bool) -> Vec<Proposal> {
     let t = |ja_text: &'static str, en: &'static str| String::from(if ja { ja_text } else { en });
     states

@@ -358,7 +358,7 @@ impl Formula {
             };
             format!("\"{name}\": {shape}")
         }).collect();
-        format!("Made here. Result: {{{}}}.", results.join(", "))
+        format!("A formula. Result: {{{}}}.", results.join(", "))
     }
 
     /// Arguments the result does not depend on: often a step the model left

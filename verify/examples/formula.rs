@@ -5,6 +5,7 @@
 //! - with `"inputs"` too: the formula as a Store or a bundle keeps it
 //! - `{"program": {...}}`: only compile a program, as `tools/pcc.py` prints it
 //!
+//! `certain` is false when gen gives it a random number or today's date.
 //! `tools/formula_check.py` and `tools/registry.py` use it.
 
 use std::io::BufRead;
@@ -72,7 +73,7 @@ fn answer(v: &Value) -> Result<Value, String> {
     let (spec, program, proof) = f.lean((&raw_args, &raw));
     Ok(json!({
         "inputs": f.inputs.iter().map(Input::to_json).collect::<Vec<_>>(),
-        "code": hex(&f.code), "size": f.code.len(), "lines": f.lines(),
+        "code": hex(&f.code), "certain": f.certain(), "lines": f.lines(),
         "rawArgs": raw_args, "raw": raw,
         "result": result.as_ref().ok().and_then(|r| serde_json::from_str::<Value>(r).ok()),
         "refused": result.err().map(|e| format!("{e:?}")),

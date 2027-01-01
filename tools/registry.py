@@ -20,10 +20,17 @@ wrote by hand, are published the same way and pulled the same way.
       --instructions "..." --example '{"args": {}, "result": {"value": 3}}' --to DIR
   tools/registry.py publish --from other.json --id money#split --to DIR
                                                  # someone's Function, under your key
+  tools/registry.py wishes --store tmp/gen.img    # what the model on a device
+                                                 # could not make: write it here
   tools/registry.py list ../gen-registry         # what a registry offers
   tools/registry.py verify ../gen-registry       # every bundle checks out,
                                                  # proofs re-checked by Lean
   tools/registry.py find ../gen-registry dice#roll
+
+A bundle says which model wrote its Function (`made`). The user's own words
+that led to it stay on the device unless --intent is given: they may be
+private. A formula (docs/llm.md) is published as its source; gen compiles it
+again, here and on every device that pulls it.
 
 gen itself checks every bundle it is offered (kernel/src/registry.rs): the
 host that fetches bundles is not trusted. Only the standard library is
@@ -42,6 +49,7 @@ FORMAT = "gen-function/1"
 INDEX_FORMAT = "gen-registry/1"
 DEFAULT_KEY = os.path.expanduser("~/.config/gen/publisher.key")
 SECTOR = 512
+LEAN_KINDS = ("proved", "formula")
 
 
 # ------------------------------------------------- Ed25519 (RFC 8032, 5.1)
@@ -199,6 +207,39 @@ def check_bundle(bundle):
     return None
 
 
+def recheck_formula(bundle):
+    """The source must compile to the bundle's code and give the examples'
+    results, and Lean must agree with both. Why not, or None."""
+    import formula_check  # noqa: PLC0415
+    import model_bridge  # noqa: PLC0415
+    import pcc  # noqa: PLC0415
+    f = bundle["function"]
+    formula = f.get("formula") or {}
+    if not pcc.available():
+        return "Lean is not installed here"
+    requests = [{"source": formula.get("source"), "inputs": formula.get("inputs"), "args": e["args"]} for e in bundle["examples"]]
+    for i, (example, got) in enumerate(zip(bundle["examples"], formula_check.ask(formula_check.build(), requests)), 1):
+        if "error" in got:
+            return f"example {i}: {got['error']}"
+        if got["code"] != f["code"]:
+            return "the formula does not compile to the bundle's code"
+        if got["certain"] and got["result"] != example["result"]:
+            return f"example {i}: the formula gives {json.dumps(got['result'])}, the bundle says {json.dumps(example['result'])}"
+        try:
+            proved = pcc.prove(f["id"], got["program"], got["proof"],
+                               dict(zip(got["spec"]["params"], got["rawArgs"])), spec=got["spec"])
+        except pcc.Rejected as e:
+            return f"Lean rejects the formula: {str(e)[:300]}"
+        if proved["expected"] != got["raw"] or model_bridge.assemble(proved["asm"]).hex() != f["code"]:
+            return f"example {i}: Lean and gen disagree about this formula"
+    return None
+
+
+def recheck(bundle):
+    """Lean's part of `check_bundle`, for the kinds that have one."""
+    return recheck_formula(bundle) if bundle["function"].get("kind") == "formula" else recheck_proof(bundle)
+
+
 def recheck_proof(bundle):
     """Lean, again: the proof must check against the spec, the proved
     program must compile to exactly the bundle's code, and Lean's value of
@@ -236,7 +277,17 @@ def read_store(path):
         return json.loads(f.read(length))
 
 
-def from_store(doc, fid):
+def from_store(doc, fid, intent=None):
+    """The Function `fid` as a bundle has it: (function, examples, proof).
+    `made` names the model; the user's words only as `intent` gives them."""
+    function, examples, proof = cell_in_store(doc, fid)
+    made = next(c for c in doc["cells"] if c["id"] == fid)["provenance"].get("made")
+    if made:
+        function["made"] = {"model": made.get("model", ""), "intent": intent or "", "lean": bool(made.get("lean"))}
+    return function, examples, proof
+
+
+def cell_in_store(doc, fid):
     for cell in doc.get("cells", []):
         if cell["id"] != fid:
             continue
@@ -249,6 +300,10 @@ def from_store(doc, fid):
             function = {"id": fid, "kind": "proved", "instructions": cell["instructions"],
                         "params": cell["params"], "spec": cell.get("spec"), "code": cell["code"]}
             return function, prov["examples"], prov["proof"]
+        if "formula" in cell:
+            function = {"id": fid, "kind": "formula", "instructions": cell["instructions"],
+                        "formula": cell["formula"], "code": cell["code"]}
+            return function, prov["examples"], None
         function = {"id": fid, "kind": "cell", "instructions": cell["instructions"],
                     "grants": cell.get("grants", []), "code": cell["code"]}
         return function, prov["examples"], None
@@ -330,7 +385,7 @@ def cmd_publish(args):
     seed = load_key(args.key)
     proof = None
     if args.store:
-        function, examples, proof = from_store(read_store(args.store), args.id)
+        function, examples, proof = from_store(read_store(args.store), args.id, args.intent)
         source = "generated on a device"
     elif args.source:
         with open(args.source) as f:
@@ -354,12 +409,16 @@ def cmd_publish(args):
         source = "written by hand"
     if args.instructions:
         function["instructions"] = args.instructions
+    if args.intent and not function.get("made"):
+        function["made"] = {"model": "", "intent": args.intent, "lean": False}
+    if function["kind"] in LEAN_KINDS and function.get("made"):
+        function["made"]["lean"] = True  # refused below if it is not so
     bundle = make_bundle(function, examples, seed, args.publisher, {"source": source})
     if proof:
         bundle["proof"] = proof
     problem = check_bundle(bundle)
-    if not problem and function["kind"] == "proved":
-        problem = recheck_proof(bundle)
+    if not problem and function["kind"] in LEAN_KINDS:
+        problem = recheck(bundle)
     elif not problem and args.proved_only:
         problem = "--proved-only: this Cell carries no proof"
     if problem:
@@ -375,8 +434,11 @@ def cmd_list(args):
         print(f"[{name}] {c.get('title', '')}: {', '.join(c.get('functions', [])) or '-'}{needs}")
     for fid, digests in idx["functions"].items():
         b = read(args.registry, f"functions/{digests[0]}.json")
-        print(f"{fid:24} {b['function']['kind']:6} {b['publisher']['name']} "
-              f"({b['publisher']['key'][:16]})  {len(digests)} version(s)")
+        made = b["function"].get("made") or {}
+        by = f", written by {made['model']}" if made.get("model") else ""
+        why = f" for \"{made['intent']}\"" if made.get("intent") else ""
+        print(f"{fid:24} {b['function']['kind']:7} {b['publisher']['name']} "
+              f"({b['publisher']['key'][:16]}){by}{why}  {len(digests)} version(s)")
 
 
 def cmd_verify(args):
@@ -389,10 +451,10 @@ def cmd_verify(args):
             b = read(args.registry, f"functions/{d}.json")
             problem = check_bundle(b) or (None if b["function"]["id"] == fid else "listed under another id") \
                 or (None if b["digest"] == d else "file name is not its digest")
-            if not problem and b["function"]["kind"] == "proved" and not args.no_lean:
-                problem = recheck_proof(b)
-            elif not problem and b["function"]["kind"] != "proved" and args.proved_only:
-                problem = "carries no proof, and this registry takes only proved Cells"
+            if not problem and b["function"]["kind"] in LEAN_KINDS and not args.no_lean:
+                problem = recheck(b)
+            elif not problem and b["function"]["kind"] not in LEAN_KINDS and args.proved_only:
+                problem = "carries no proof, and this registry takes only what Lean checks"
             print(f"{'ok ' if not problem else 'BAD'} {fid} {d[:16]} {problem or ''}")
             bad += bool(problem)
     for name, collection in idx.get("collections", {}).items():
@@ -410,6 +472,14 @@ def cmd_verify(args):
     if bad:
         raise SystemExit(f"{bad} bad bundle(s)")
     print(f"{len(listed)} bundle(s) verified")
+
+
+def cmd_wishes(args):
+    wishes = (read_store(args.store).get("registry") or {}).get("wishes", [])
+    for w in wishes:
+        print(f"{w['id']} {canonical(w['args']) if not isinstance(w['args'], str) else w['args']}\n"
+              f"  for: {w['intent']}\n  not made: {w['why']}")
+    print(f"{len(wishes)} Function(s) wanted")
 
 
 def cmd_find(args):
@@ -436,8 +506,13 @@ def main():
     p.add_argument("--grants", help="comma-separated Function ids (with --asm)")
     p.add_argument("--example", action="append", default=[],
                    help='JSON {"args": {...}, "result": ..., "exact": bool} (with --asm)')
+    p.add_argument("--intent", metavar="WORDS",
+                   help="publish what the Function was made for, in these words")
     p.add_argument("--proved-only", action="store_true",
                    help="refuse Cells without a Lean proof (the official registry's rule)")
+    w = sub.add_parser("wishes")
+    w.add_argument("--store", required=True)
+    w.set_defaults(fn=cmd_wishes)
     ls = sub.add_parser("list")
     ls.add_argument("registry")
     ls.set_defaults(fn=cmd_list)
