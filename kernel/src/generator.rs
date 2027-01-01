@@ -15,9 +15,10 @@ use serde_json::{json, Value};
 
 use crate::a2ui::Renderer;
 use crate::anticipate::{self, Proposal, Signal};
+use crate::body::{self, State};
 use crate::function::{self, registry, Function, Implementation, Type};
 use crate::contract::{self, Draft};
-use crate::permission::{self, Choice};
+use crate::permission::{self, Choice, Verdict};
 use crate::model::{Dialect, Message, ModelBackend, Spec, Toolchain};
 use crate::registry::{self as sources, Candidate, Example, Mode};
 use crate::registry_net;
@@ -70,6 +71,8 @@ pub struct Generator {
     /// The sources gen asked to read since boot: if the user did not
     /// answer, it does not ask again until the next boot.
     anticipation_asked: Vec<Source>,
+    /// How often making the Cell that reduces the body failed.
+    body_attempts: u32,
     /// The model failed on the last look: not before this tick again.
     anticipation_retry: u64,
     /// Shows a reply while the model writes it.
@@ -142,6 +145,7 @@ impl Generator {
             build_here: Vec::new(),
             proposing: None,
             anticipation_asked: Vec::new(),
+            body_attempts: 0,
             anticipation_retry: 0,
             live: None,
         }
@@ -1031,15 +1035,28 @@ impl Generator {
     /// `#list` and so with the permission check, and show what the model
     /// proposes. A source gen has yet to ask about waits.
     fn propose(&mut self, renderer: &mut Renderer) -> Result<bool, String> {
+        let ja = self.japanese_or_signals();
         let mut found = Vec::new();
+        let mut states = Vec::new();
         let mut read = Vec::new();
         for source in Source::ALL.into_iter().filter(|s| signals::fresh(*s)) {
             if !registry().to_ask(source.list(), "{}").is_empty() {
                 continue;
             }
             let before = signals::considered(source);
-            match registry().call(source.list(), &json!({ "since": before }).to_string()) {
-                Ok(result) => found.extend(signals::signals(source, &result)),
+            let args = json!({ "since": before }).to_string();
+            let result = if source == Source::Body {
+                match self.reduce_body() {
+                    Ok(true) => {}
+                    Ok(false) => continue, // the minutes wait
+                    Err(e) => crate::println!("gen: anticipation cannot use the body: {e}"),
+                }
+                signals::body_states(registry(), &args).inspect(|result| states = signals::states(result))
+            } else {
+                registry().call(source.list(), &args)
+            };
+            match result {
+                Ok(result) => found.extend(signals::signals(source, &result, ja)),
                 Err(e) => crate::println!("gen: anticipation cannot read {}: {e:?}", source.package()),
             }
             signals::consider_all(source);
@@ -1048,29 +1065,90 @@ impl Generator {
         if found.is_empty() {
             return Ok(false);
         }
-        let (now, _, known) = crate::rtc::local();
-        let request = anticipate::request(&found, known.then_some(now.as_str()), &upcoming_events(&found));
-        let message = Message { role: "user", content: request };
-        let reply = match self.backend.complete(anticipate::SYSTEM_PROMPT, core::slice::from_ref(&message)) {
-            Ok(reply) => reply,
-            Err(e) => {
-                // No model now: these signals wait for the next look
-                // instead of being lost.
-                for (source, before) in read {
-                    signals::reconsider(source, before);
+        let total = found.len();
+        let upcoming = upcoming_events(&found);
+        // What the body says stays on this device: without a model here,
+        // gen answers it by itself, and other models see only the rest.
+        let mut proposals = Vec::new();
+        let here = self.backend.is_here();
+        if !here && !states.is_empty() {
+            let (own, rest): (Vec<Signal>, Vec<Signal>) = found.into_iter().partition(|s| s.source == Source::Body.package());
+            found = rest;
+            let own: Vec<(Signal, State)> = own
+                .into_iter()
+                .filter_map(|signal| states.iter().find(|(id, _)| *id == signal.id).map(|(_, state)| (signal, *state)))
+                .collect();
+            proposals = body::proposals(&own, !upcoming.is_empty(), ja);
+        }
+        if !found.is_empty() {
+            let (now, _, known) = crate::rtc::local();
+            let request = anticipate::request(&found, known.then_some(now.as_str()), &upcoming);
+            let message = [Message { role: "user", content: request }];
+            let reply = if here {
+                self.backend.complete_here(anticipate::SYSTEM_PROMPT, &message)
+            } else {
+                self.backend.complete(anticipate::SYSTEM_PROMPT, &message)
+            };
+            match reply {
+                Ok(reply) => proposals.extend(anticipate::parse(&reply, &found)),
+                Err(e) => {
+                    // No model now: these signals wait for the next look
+                    // instead of being lost.
+                    for (source, before) in read.into_iter().filter(|(source, _)| here || *source != Source::Body) {
+                        signals::reconsider(source, before);
+                    }
+                    self.anticipation_retry = crate::timer::ticks() + ANTICIPATION_RETRY_TICKS;
+                    if proposals.is_empty() {
+                        return Err(e);
+                    }
+                    crate::println!("gen: anticipation: {e}");
                 }
-                self.anticipation_retry = crate::timer::ticks() + ANTICIPATION_RETRY_TICKS;
-                return Err(e);
             }
-        };
-        let proposals = anticipate::parse(&reply, &found);
-        crate::println!("gen: anticipation: {} signal(s), {} proposal(s)", found.len(), proposals.len());
+        }
+        proposals.truncate(anticipate::MAX_PROPOSALS);
+        crate::println!("gen: anticipation: {} signal(s), {} proposal(s)", total, proposals.len());
         if proposals.is_empty() {
             return Ok(false);
         }
         let ja = proposals.iter().any(|p| has_japanese(&p.intent)) || self.japanese();
         show(renderer, &proposals_surface(&proposals, ja));
         self.proposing = Some(proposals);
+        Ok(true)
+    }
+
+    /// Reduce the minutes of the body that wait to states, with a Cell that
+    /// Lean has proved; if there is none, the model writes one first, as
+    /// for any Function that is missing. Returns false if that has to be
+    /// tried again later.
+    fn reduce_body(&mut self) -> Result<bool, String> {
+        // Not for a user who said no: the minutes are only forgotten then.
+        let allowed = registry().get(Source::Body.list()).is_some_and(|f| registry().verdict(f, "{}").1 == Verdict::Run);
+        if !allowed {
+            return Ok(true);
+        }
+        // Only a proof of the spec that came with gen will do, not one of
+        // a contract.
+        let proved = registry().get(body::REDUCE).is_some_and(
+            |f| matches!(&f.implementation, Implementation::ProvedCell { spec, .. } if spec.is_empty()),
+        );
+        if !proved {
+            if self.body_attempts == MAX_BODY_ATTEMPTS {
+                return Ok(true); // the minutes are forgotten unread
+            }
+            crate::println!("gen: {} does not exist, generating a Cell", body::REDUCE);
+            let spec = self.toolchain.spec(body::REDUCE).filter(|spec| spec.generated.is_none());
+            let made = match spec {
+                Some(spec) => self.generate_proved_cell(body::REDUCE, body::EXAMPLE, &spec),
+                None => Err(String::from("no proof checker is connected")),
+            };
+            if let Err(e) = made {
+                crate::println!("gen: {}: {e}", body::REDUCE);
+                self.body_attempts += 1;
+                self.anticipation_retry = crate::timer::ticks() + ANTICIPATION_RETRY_TICKS;
+                return Ok(false);
+            }
+        }
+        signals::reduce_body(|args| registry().call(body::REDUCE, args).map_err(|e| format!("{e:?}")))?;
         Ok(true)
     }
 
@@ -1100,7 +1178,7 @@ impl Generator {
     }
 
     fn japanese_or_signals(&self) -> bool {
-        self.japanese() || signals::fresh_text_has(has_japanese)
+        self.japanese() || signals::any_text(has_japanese)
     }
 }
 
@@ -1125,6 +1203,9 @@ enum ProposalTap {
 const PROPOSAL: &str = "gen_proposal";
 /// How long anticipation waits after the model failed.
 const ANTICIPATION_RETRY_TICKS: u64 = 30 * crate::timer::TICK_HZ;
+/// After so many failures to make the body's Cell, gen leaves it until the
+/// next boot.
+const MAX_BODY_ATTEMPTS: u32 = 3;
 const PROPOSAL_DISMISS: &str = "gen_proposal_dismiss";
 
 /// What a tap or a line typed means while proposals are on screen. Only a
@@ -1266,6 +1347,10 @@ fn permission_surface(package: &str, call: &Value, ja: bool) -> String {
                 "新しい予定ともうすぐ始まる予定をモデルに渡し、あなたがやりたそうなことを提案します。提案はタップするまで何も実行しません。",
                 "gen gives new and upcoming events to the model and suggests what you may want to do. Nothing runs until you tap a suggestion.",
             ),
+            Source::Body => t(
+                "心拍と睡眠の記録を、証明済みの計算で「睡眠が5時間未満」のような短い状態に変え、やりたそうなことを提案します。記録も状態も、外のモデルには渡しません。",
+                "A proved calculation turns your heart rate and sleep into short states like \"slept less than 5 hours\", and gen suggests what you may want to do. No model outside this device gets the records or the states.",
+            ),
         })
     } else if package == registry_net::origin() && registry().get(id).is_none() {
         // Not a call of the model's: gen itself looks for the Function.
@@ -1296,6 +1381,7 @@ fn permission_surface(package: &str, call: &Value, ja: bool) -> String {
                 Source::Notifications => t("# 通知を読んでよいですか?", "# Let gen read notifications?"),
                 Source::Mail => t("# メールを読んでよいですか?", "# Let gen read your mail?"),
                 Source::Calendar => t("# 予定を読んでよいですか?", "# Let gen read your calendar?"),
+                Source::Body => t("# 体の状態を読んでよいですか?", "# Let gen read your body?"),
             }
         } else if crate::https::is_origin(package) {
             t("# このサーバーへの接続を許可しますか?", "# Connect to this server?")
@@ -1392,11 +1478,17 @@ fn is_function_id(id: &str) -> bool {
     matches!(id.split_once('#'), Some((p, n)) if ok(p) && ok(n))
 }
 
+/// The body's Functions are for gen's own anticipation: no model is told
+/// about them.
+fn internal(id: &str) -> bool {
+    function::package_of(id) == Source::Body.package()
+}
+
 /// Every enabled Function as the model sees it, one line each:
 /// `- id(arguments): instructions`.
 pub fn function_list() -> String {
     let mut functions = String::new();
-    for f in registry().iter().filter(|f| f.enabled) {
+    for f in registry().iter().filter(|f| f.enabled && !internal(&f.id)) {
         functions.push_str(&format!("- {}{}: {}\n", f.id, f.signature(), f.instructions));
     }
     functions
@@ -1440,7 +1532,7 @@ Answer with exactly one line of JSON and nothing else:
 
 fn system_prompt(dialect: Dialect, specs: &[(String, String)]) -> String {
     let mut functions = function_list();
-    for (id, description) in specs.iter().filter(|(id, _)| registry().get(id).is_none()) {
+    for (id, description) in specs.iter().filter(|(id, _)| registry().get(id).is_none() && !internal(id)) {
         functions.push_str(&format!("- {id}: {description} (generated with a proof on first use)\n"));
     }
     if dialect == Dialect::Sketch {

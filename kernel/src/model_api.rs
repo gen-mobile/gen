@@ -25,6 +25,17 @@ pub trait ModelBackend {
     /// Complete a conversation and return the model's text.
     fn complete(&mut self, system: &str, messages: &[Message]) -> Result<String, String>;
 
+    /// Complete a conversation that must not leave this device, or fail. A
+    /// backend that sends what it is given elsewhere keeps this default.
+    fn complete_here(&mut self, _system: &str, _messages: &[Message]) -> Result<String, String> {
+        Err(String::from("no model on this device"))
+    }
+
+    /// Would `complete_here` work now?
+    fn is_here(&mut self) -> bool {
+        false
+    }
+
     /// The language of screens this model is asked to write.
     fn dialect(&mut self) -> Dialect {
         Dialect::A2ui

@@ -110,3 +110,34 @@
     - error: {$contains: "no such source"}
     - allowed: true
     - result: {mail: []}
+
+- name: nobody_else_reads_the_body
+  description: Even after the user allowed the body, body#states fails for the model and for a Cell granted it; only gen's own anticipation reads it. The model is not told about it, and minutes that came in are not signals.
+  ops:
+    - op: signal.post
+      package: body
+      signal: {minute: 29000000, samples: [[130, 1, 0], [131, 1, 0]]}
+    - op: permissions.to_ask
+      id: "body#states"
+    - op: function.call
+      id: "body#states"
+      args: {}
+    - op: user.allow
+      package: body
+    - op: function.call
+      id: "body#states"
+      args: {}
+    - op: cell.call
+      id: "body#states"
+      grants: ["body#states"]
+    - op: signal.post
+      package: body
+      signal: {minute: 29000002, samples: [[130, 1]]}
+  expect:
+    - id: null
+    - ask: [body]
+    - error: {$contains: "Denied"}
+    - allowed: true
+    - error: {$contains: "only gen's own anticipation"}
+    - error: {$contains: "0xffffffffffffff"}
+    - error: {$contains: "a sample is"}

@@ -17,6 +17,7 @@ mod adb_proto;
 mod lastlog;
 mod appfunctions;
 mod blk;
+mod body;
 #[cfg(feature = "board-pixel8")]
 mod bigcore;
 mod calendar;

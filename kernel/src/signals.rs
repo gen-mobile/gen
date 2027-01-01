@@ -1,5 +1,5 @@
-//! Signals gen may observe without being asked: notifications, mail and the
-//! calendar.
+//! Signals gen may observe without being asked: notifications, mail, the
+//! calendar, and the states of the user's own body.
 //!
 //! Signals come in from outside (on the debug bridge, `adb shell notify APP
 //! TEXT` and `adb shell "signal PACKAGE 'JSON'"`; notifications also from the
@@ -8,6 +8,10 @@
 //! nobody reads its inbox, neither the model nor a Cell nor gen's own
 //! anticipation, until the user allowed that source on gen's prompt. Its
 //! `#list` Function is the only way in.
+//!
+//! The body is stricter (kernel/src/body.rs): its minutes never leave this
+//! module but for the proved Cell that reduces them, and even the states
+//! are read by nobody but gen's own anticipation (`body_states`).
 //!
 //! The Generator's anticipation (kernel/src/anticipate.rs) reads the new
 //! ones once, through those Functions, and may propose an Intent.
@@ -21,6 +25,7 @@ use alloc::vec::Vec;
 use serde_json::{json, Value};
 
 use crate::anticipate::Signal;
+use crate::body::{Body, State};
 use crate::function::{DeviceFn, Error, Function, Implementation, Param, Registry, Type};
 use crate::{calendar, rtc, timer};
 
@@ -30,10 +35,11 @@ pub enum Source {
     Notifications,
     Mail,
     Calendar,
+    Body,
 }
 
 impl Source {
-    pub const ALL: [Source; 3] = [Source::Notifications, Source::Mail, Source::Calendar];
+    pub const ALL: [Source; 4] = [Source::Notifications, Source::Mail, Source::Calendar, Source::Body];
 
     /// The package the user allows or denies.
     pub fn package(self) -> &'static str {
@@ -41,6 +47,7 @@ impl Source {
             Source::Notifications => "notifications",
             Source::Mail => "mail",
             Source::Calendar => "calendar",
+            Source::Body => "body",
         }
     }
 
@@ -50,6 +57,7 @@ impl Source {
             Source::Notifications => "notifications#list",
             Source::Mail => "mail#list",
             Source::Calendar => "calendar#list",
+            Source::Body => "body#states",
         }
     }
 
@@ -73,6 +81,7 @@ enum Content {
     Mail { from: String, subject: String, text: String },
     /// Times are seconds since the Unix epoch.
     Event { title: String, place: String, start: u64, end: u64, reminded: bool },
+    State(State),
 }
 
 struct Item {
@@ -101,9 +110,18 @@ struct Signals {
     /// The newest id of all sources: a proposal names its signals by id
     /// alone. Ids start at 1.
     last: u64,
+    body: Body,
+    /// Anticipation is reading `body#states` right now.
+    body_open: bool,
 }
 
-static mut SIGNALS: Signals = Signals { inboxes: [const { Inbox::new() }; Source::ALL.len()], last: 0 };
+impl Signals {
+    const fn new() -> Signals {
+        Signals { inboxes: [const { Inbox::new() }; Source::ALL.len()], last: 0, body: Body::new(), body_open: false }
+    }
+}
+
+static mut SIGNALS: Signals = Signals::new();
 
 fn all() -> &'static mut Signals {
     // SAFETY: only the boot core runs kernel code, never re-entrantly.
@@ -143,11 +161,14 @@ pub fn post(app: &str, text: &str) -> u64 {
 }
 
 /// A signal of `package` came in, as the JSON object its source sends
-/// (docs/anticipation.md). Returns its id, or `None` for one gen has.
+/// (docs/anticipation.md). Returns its id, or `None` for one gen has and for
+/// minutes of the body.
 pub fn receive(package: &str, signal: &Value) -> Result<Option<u64>, &'static str> {
     let text = |key: &str, max: usize| clean(signal[key].as_str().unwrap_or(""), max);
     let source = Source::of(package).ok_or("no such source of signals")?;
     let content = match source {
+        // Minutes are not signals: states may come of them (`reduce_body`).
+        Source::Body => return all().body.receive(signal).map(|()| None),
         Source::Notifications => {
             return match (signal["app"].as_str(), signal["text"].as_str()) {
                 (Some(app), Some(text)) => Ok(Some(post(app, text))),
@@ -209,7 +230,28 @@ pub fn tick() {
 /// Has a signal come in from `source` that gen has not anticipated on yet?
 pub fn fresh(source: Source) -> bool {
     let inbox = inbox(source);
-    inbox.last > inbox.considered
+    inbox.last > inbox.considered || (source == Source::Body && all().body.waiting())
+}
+
+/// Run the proved Cell `step` on the minutes of the body that wait, and
+/// keep only the states it names.
+pub fn reduce_body(step: impl FnMut(&str) -> Result<String, String>) -> Result<(), String> {
+    for state in all().body.reduce(step)? {
+        // Not which state: the log can leave the device.
+        let id = add(Source::Body, Content::State(state));
+        crate::println!("gen: signal {id} from body");
+    }
+    Ok(())
+}
+
+/// Read the states through `body#states`, permission check included. Only
+/// anticipation does: for everyone else that Function fails, so a state
+/// cannot reach a conversation, and with it a model elsewhere.
+pub fn body_states(registry: &mut Registry, args: &str) -> Result<String, Error> {
+    all().body_open = true;
+    let result = registry.call(Source::Body.list(), args);
+    all().body_open = false;
+    result
 }
 
 /// The id anticipation has read `source` up to.
@@ -221,17 +263,21 @@ pub fn considered(source: Source) -> u64 {
 pub fn consider_all(source: Source) {
     let inbox = inbox(source);
     inbox.considered = inbox.last;
+    if source == Source::Body && all().body.waiting() {
+        all().body.forget();
+    }
 }
 
-/// Is there Japanese in what waits? For gen's own use only, to pick the
-/// language of its prompt: the signals themselves go nowhere from here.
-pub fn fresh_text_has(wanted: impl Fn(&str) -> bool) -> bool {
-    Source::ALL.into_iter().any(|source| {
-        let inbox = inbox(source);
-        inbox.items.iter().filter(|i| i.id > inbox.considered).any(|i| match &i.content {
+/// Does `wanted` hold for any text in the inboxes? For gen's own use only,
+/// to pick the language of its screens: the signals themselves go nowhere
+/// from here.
+pub fn any_text(wanted: impl Fn(&str) -> bool) -> bool {
+    all().inboxes.iter().any(|inbox| {
+        inbox.items.iter().any(|i| match &i.content {
             Content::Notification { app, text } => wanted(app) || wanted(text),
             Content::Mail { from, subject, text } => wanted(from) || wanted(subject) || wanted(text),
             Content::Event { title, place, .. } => wanted(title) || wanted(place),
+            Content::State(_) => false,
         })
     })
 }
@@ -246,16 +292,18 @@ pub fn reconsider(source: Source, id: u64) {
 /// Forget everything, as on a new device (the conformance suite).
 #[cfg_attr(not(feature = "conformance"), allow(dead_code))]
 pub fn clear() {
-    *all() = Signals { inboxes: [const { Inbox::new() }; Source::ALL.len()], last: 0 };
+    *all() = Signals::new();
 }
 
-/// The signals in the result of `source`'s `#list`.
-pub fn signals(source: Source, result: &str) -> Vec<Signal> {
+/// The signals in the result of `source`'s `#list`. gen says the states of
+/// the body itself, in Japanese if `ja`.
+pub fn signals(source: Source, result: &str, ja: bool) -> Vec<Signal> {
     let value: Value = serde_json::from_str(result).unwrap_or(Value::Null);
     let key = match source {
         Source::Notifications => "notifications",
         Source::Mail => "mail",
         Source::Calendar => "events",
+        Source::Body => "states",
     };
     value[key]
         .as_array()
@@ -270,6 +318,7 @@ pub fn signals(source: Source, result: &str) -> Vec<Signal> {
                     (subject, text) => format!("{subject}: {text}"),
                 }),
                 Source::Calendar => (String::from("calendar"), event_text(i)?),
+                Source::Body => (String::from("body"), State::from_json(i)?.words(ja)),
             };
             Some(Signal {
                 id: i["id"].as_u64()?,
@@ -280,6 +329,13 @@ pub fn signals(source: Source, result: &str) -> Vec<Signal> {
             })
         })
         .collect()
+}
+
+/// The states in a `body#states` result, by their signals' ids.
+pub fn states(result: &str) -> Vec<(u64, State)> {
+    let value: Value = serde_json::from_str(result).unwrap_or(Value::Null);
+    let states = value["states"].as_array().into_iter().flatten();
+    states.filter_map(|s| Some((s["id"].as_u64()?, State::from_json(s)?))).collect()
 }
 
 /// An event of `calendar#list` in one line.
@@ -368,6 +424,22 @@ fn list_events(args: &str) -> Result<String, Error> {
     Ok(json!({ "events": events }).to_string())
 }
 
+fn list_states(args: &str) -> Result<String, Error> {
+    if !all().body_open {
+        return Err(Error::InvalidArgument("only gen's own anticipation reads the body"));
+    }
+    let items = items(Source::Body, args, |i, age| match &i.content {
+        Content::State(state) => {
+            let mut value = state.to_json();
+            value["id"] = json!(i.id);
+            value["ageSeconds"] = json!(age);
+            value
+        }
+        _ => Value::Null,
+    })?;
+    Ok(json!({ "states": items }).to_string())
+}
+
 pub fn register(registry: &mut Registry) {
     let mut list = |source: Source, instructions: String, f: DeviceFn| {
         registry.register(Function {
@@ -401,4 +473,5 @@ pub fn register(registry: &mut Registry) {
          Result: {\"events\": [{\"id\": int, \"title\": string, \"place\": string, \"start\": string, \"end\": string \
          (YYYY-MM-DD HH:MM weekday), \"startsInMinutes\": int, \"ageSeconds\": int}]}.",
     ), list_events);
+    list(Source::Body, String::from("The states of the user's body, for gen's own anticipation only."), list_states);
 }

@@ -1050,6 +1050,103 @@ pub mod anticipate;
 /// Anticipation (kernel/src/anticipate.rs): only proposals backed by a
 /// signal gen gave the model reach the screen, and a tap sends only the
 /// proposal's own text.
+#[path = "../../kernel/src/body.rs"]
+pub mod body;
+
+#[cfg(test)]
+mod body_tests {
+    use super::body::*;
+    use serde_json::{json, Value};
+
+    /// The spec's arithmetic (proofs/examples/body_reduce/program.lean) in
+    /// Rust, in place of the Cell.
+    fn cell(args: &str) -> Result<String, String> {
+        let v: Value = serde_json::from_str(args).unwrap();
+        let n = |k: &str| v[k].as_i64().unwrap();
+        let (asleep, was_awake) = (n("asleep") == 1, n("awake"));
+        let slept = if !asleep { n("slept") } else if was_awake >= 30 { 1 } else { n("slept") + 1 };
+        let awake = if asleep { 0 } else { was_awake + 1 };
+        let racing = if !asleep && n("still") == 1 && n("bpm") >= 120 { n("racing") + 1 } else { 0 };
+        let short = if awake == 30 && (120..300).contains(&slept) { slept / 60 } else { 0 };
+        Ok(json!({"slept": slept, "awake": awake, "racing": racing, "shortNight": short, "racingHeart": (racing == 10) as i64}).to_string())
+    }
+
+    fn send(body: &mut Body, at: u64, count: usize, sample: [u64; 3]) -> u64 {
+        body.receive(&json!({"minute": at, "samples": vec![sample; count]})).unwrap();
+        at + count as u64
+    }
+
+    const AWAKE: [u64; 3] = [70, 0, 0];
+    const ASLEEP: [u64; 3] = [55, 1, 1];
+
+    #[test]
+    fn a_short_night_is_told_once() {
+        let mut body = Body::new();
+        let t = send(&mut body, 1000, 30, AWAKE);
+        let t = send(&mut body, t, 250, ASLEEP);
+        let t = send(&mut body, t, 29, AWAKE);
+        assert_eq!(body.reduce(cell), Ok(vec![]));
+        let t = send(&mut body, t, 1, AWAKE);
+        assert_eq!(body.reduce(cell), Ok(vec![State::ShortNight { hours: 4 }]));
+        send(&mut body, t, 60, AWAKE);
+        assert_eq!(body.reduce(cell), Ok(vec![]));
+        assert!(!body.waiting());
+    }
+
+    #[test]
+    fn a_night_gen_did_not_see_begin_is_not_short() {
+        // gen starts in the middle of it, or nobody measured a minute.
+        let mut body = Body::new();
+        let t = send(&mut body, 1000, 200, ASLEEP);
+        let t = send(&mut body, t, 40, AWAKE);
+        assert_eq!(body.reduce(cell), Ok(vec![]));
+        let t = send(&mut body, t, 200, ASLEEP);
+        let t = send(&mut body, t + 1, 150, ASLEEP);
+        send(&mut body, t, 40, AWAKE);
+        assert_eq!(body.reduce(cell), Ok(vec![]));
+    }
+
+    #[test]
+    fn racing_only_while_still() {
+        let mut body = Body::new();
+        let t = send(&mut body, 1000, 60, [150, 0, 0]);
+        assert_eq!(body.reduce(cell), Ok(vec![]));
+        send(&mut body, t, 60, [130, 1, 0]);
+        assert_eq!(body.reduce(cell), Ok(vec![State::RacingHeart]));
+    }
+
+    #[test]
+    fn minutes_come_once_and_whole_or_not_at_all() {
+        let mut body = Body::new();
+        send(&mut body, 1000, 5, [130, 1, 0]);
+        send(&mut body, 1000, 9, [130, 1, 0]);
+        assert_eq!(body.reduce(cell), Ok(vec![])); // 9 minutes, not 14
+        for bad in [json!({"samples": []}), json!({"minute": 1}), json!({"minute": 2000, "samples": [[70, 1, 0], [70, 2, 0]]}),
+                    json!({"minute": 2000, "samples": [[-1, 0, 0]]}), json!({"minute": u64::MAX, "samples": [[70, 0, 0], [70, 0, 0]]})] {
+            assert!(body.receive(&bad).is_err());
+        }
+        assert!(!body.waiting());
+    }
+
+    #[test]
+    fn a_failing_cell_leaves_nothing_behind() {
+        let mut body = Body::new();
+        send(&mut body, 1000, 5, AWAKE);
+        assert!(body.reduce(|_| Err("fault".into())).is_err());
+        assert!(!body.waiting());
+        send(&mut body, 1005, 5, AWAKE);
+        assert!(body.reduce(|_| Ok(r#"{"error":"OVERFLOW"}"#.into())).is_err());
+    }
+
+    #[test]
+    fn states_survive_json_and_say_no_more_than_hours() {
+        for state in [State::ShortNight { hours: 4 }, State::RacingHeart] {
+            assert_eq!(State::from_json(&state.to_json()), Some(state));
+        }
+        assert_eq!(State::ShortNight { hours: 4 }.words(false), "You just slept less than 5 hours");
+    }
+}
+
 #[cfg(test)]
 mod anticipate_tests {
     use super::anticipate::{accepted, parse, request, Signal, MAX_INTENT_CHARS, MAX_PROPOSALS};

@@ -484,7 +484,9 @@ Addresses must be mapped; device registers are read as 32-bit words.";
 
 impl Services for Commands<'_> {
     fn open(&mut self, service: &str) -> Option<Box<dyn Stream>> {
-        crate::println!("debug bridge: {service}");
+        // A signal is the user's: its words are not for the log.
+        let shown = if service.starts_with("shell:signal") { "shell:signal ..." } else { service };
+        crate::println!("debug bridge: {shown}");
         if let Some(mode) = service.strip_prefix("reboot:") {
             // `adb reboot [bootloader]`.
             return reboot(mode == "bootloader");

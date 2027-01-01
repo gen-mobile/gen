@@ -32,6 +32,8 @@ mod a2ui_process;
 mod a2ui_schema;
 #[path = "../../../kernel/src/anticipate.rs"]
 mod anticipate;
+#[path = "../../../kernel/src/body.rs"]
+mod body;
 #[path = "../../../kernel/src/calendar.rs"]
 mod calendar;
 #[path = "../../../kernel/src/contract.rs"]

@@ -208,6 +208,14 @@ def fake_proved_cell(messages):
             proof = f.read()
         return json.dumps({"cell": {"instructions": "Tip rounded down, and the total. Result: {\"tip\": int, \"total\": int}.",
                                     "program": program, "proof": proof}})
+    if "body#reduce" in messages[0]["content"]:
+        example = os.path.join(ROOT, "proofs", "examples", "body_reduce")
+        with open(os.path.join(example, "program.lean")) as f:
+            program = f.read()
+        with open(os.path.join(example, "proof.lean")) as f:
+            proof = f.read()
+        return json.dumps({"cell": {"instructions": "One minute of body signals into named states.",
+                                    "program": program, "proof": proof}})
     example = os.path.join(ROOT, "proofs", "examples", "money_split")
     with open(os.path.join(example, "program.lean")) as f:
         program = f.read()
@@ -255,6 +263,9 @@ def fake_transcribe(request):
 
 
 def fake_complete(system, messages):
+    if os.environ.get("GEN_FAKE_LOG"):  # what reached a model outside gen (tools/anticipation_check.py)
+        with open(os.environ["GEN_FAKE_LOG"], "a") as f:
+            f.write(json.dumps({"system": system, "messages": messages}, ensure_ascii=False) + "\n")
     if system.startswith("You anticipate"):
         return fake_anticipate(messages)
     if system.startswith("You write specs"):

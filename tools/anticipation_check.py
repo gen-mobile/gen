@@ -12,6 +12,8 @@ would send them: what was there before gen asked is never proposed from.
 Mail and the calendar (from a mail file and an .ics file, through
 tools/signals_feed.py) are asked about each by itself.
 
+Last, a made-up body (tools/body_sim.py), which needs Lean on the PATH.
+
   cargo build --manifest-path kernel/Cargo.toml
   tools/anticipation_check.py [--shots DIR]
 """
@@ -19,6 +21,7 @@ tools/signals_feed.py) are asked about each by itself.
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,23 +29,30 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+import body_sim as body  # noqa: E402
 import bridge_check as b  # noqa: E402
 import signals_feed as feed  # noqa: E402
 
 # Where gen's own screens put their buttons (360 x 720 surface).
 ALLOW, DENY = (180, 178), (180, 278)
-MAIL_ALLOW, CALENDAR_ALLOW = ALLOW, ALLOW
+MAIL_ALLOW, CALENDAR_ALLOW, BODY_ALLOW = ALLOW, ALLOW, (180, 200)
 FIRST_PROPOSAL, NOT_NOW = (180, 78), (180, 186)
 
 
 def boot(*extra, env=None):
     port = b.free_port()
     proc = subprocess.Popen([sys.executable, "tools/qemu.py", "--model", "fake", "--bridge", str(port),
-                             "--seconds", "300", *extra], cwd=ROOT, env=env,
+                             "--seconds", "300", *extra], cwd=ROOT, env=env, start_new_session=True,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     d = b.connect(port)
     b.wait_for(d, "gen: nothing is installed", 60)
     return proc, d
+
+
+def stop(proc):
+    """qemu.py and the QEMU it started."""
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
 
 
 def log(d):
@@ -90,8 +100,58 @@ def check_mail_and_calendar(shot):
             time.sleep(1)
             b.check("an event sent twice is one signal", log(d).count("from calendar") == 2)
     finally:
-        proc.kill()
-        proc.wait()
+        stop(proc)
+
+
+def check_body(shot):
+    """Made-up minutes of a body become a state only through a proved Cell,
+    and neither they nor the state reach the model outside gen."""
+    minute = int(time.time()) // 60
+    with tempfile.TemporaryDirectory() as tmp:
+        seen = os.path.join(tmp, "requests.jsonl")
+        proc, d = boot(env=dict(os.environ, GEN_FAKE_LOG=seen))
+        try:
+            ahead = {"title": "定例会議", "start": int(time.time()) + 7200, "end": int(time.time()) + 9000}
+            feed.send(d, [("calendar", ahead)])
+            b.wait_for(d, "asking the user whether gen may read calendar")
+            tap(d, CALENDAR_ALLOW)
+            b.wait_for(d, "anticipation: 1 signal(s), 0 proposal(s)")
+            feed.send(d, body.signals("full-night", minute - 800))
+            b.check("asks before reading the body", b.wait_for(d, "asking the user whether gen may read body"))
+            b.check("no Cell for it before the answer", "body#reduce" not in log(d))
+            shot(d, "9-body-ask")
+            tap(d, BODY_ALLOW)
+            b.check("reduced by a proved Cell only", b.wait_for(d, "Lean accepted the proof for body#reduce", 60))
+            time.sleep(4)
+            b.check("a full night says nothing", "from body" not in log(d))
+            feed.send(d, body.signals("short-night", minute - 300))
+            b.check("a short night is one signal", b.wait_for(d, "from body", 30))
+            b.check("proposes for a short night", b.wait_for(d, "anticipation: 1 signal(s), 1 proposal(s)"))
+            shot(d, "10-short-night")
+            tap(d, NOT_NOW)
+            feed.send(d, body.signals("exercise", minute - 100))
+            time.sleep(4)
+            b.check("exercise says nothing", log(d).count("from body") == 1)
+            feed.send(d, body.signals("racing-heart", minute))
+            time.sleep(4)
+            b.check("a racing heart while still is one signal", log(d).count("from body") == 2)
+            shot(d, "11-racing-heart")
+            with open(seen) as f:
+                requests = [json.loads(line) for line in f]
+            # Everything but the request to write the Cell, which holds the
+            # spec and a made-up minute.
+            cell = [r for r in requests if r["system"].startswith("You write proof-carrying Cells")]
+            rest = json.dumps([r for r in requests if r not in cell], ensure_ascii=False)
+            b.check("the model outside saw the calendar", "定例会議" in rest)
+            leaks = [w for w in ("body", "shortNight", "racingHeart", "睡眠", "心拍", "less than 5", "bpm") if w in rest]
+            b.check("and nothing of the body", not leaks, ", ".join(leaks))
+            b.check("the Cell was written from made-up minutes",
+                    len(cell) == 1 and '"awake":29,"bpm":121,"racing":9,"slept":250' in cell[0]["messages"][0]["content"])
+            lines = [line for line in log(d).splitlines() if "passed its test run" not in line]
+            b.check("nor is it in the log", not any(w in line for line in lines
+                                                    for w in ("shortNight", "睡眠", "心拍", "samples")))
+        finally:
+            stop(proc)
 
 
 def main():
@@ -130,8 +190,7 @@ def main():
         time.sleep(2)
         b.check("not now runs nothing", log(d).count("accepted the proposal") == before)
     finally:
-        proc.kill()
-        proc.wait()
+        stop(proc)
 
     proc, d = boot()
     try:
@@ -145,8 +204,7 @@ def main():
         b.check("after deny: no read, no second prompt",
                 "anticipation:" not in text and text.count("asking the user whether gen may read") == 1)
     finally:
-        proc.kill()
-        proc.wait()
+        stop(proc)
 
     with tempfile.TemporaryDirectory() as tmp:
         feed = os.path.join(tmp, "notifications.jsonl")
@@ -171,10 +229,10 @@ def main():
             b.check("proposes from the app's notification", b.wait_for(d, "anticipation: 1 signal(s), 1 proposal(s)"))
             shot(d, "5-app-proposals")
         finally:
-            proc.kill()
-            proc.wait()
+            stop(proc)
 
     check_mail_and_calendar(shot)
+    check_body(shot)
 
     if b.FAILED:
         print("FAILED:", ", ".join(b.FAILED))
