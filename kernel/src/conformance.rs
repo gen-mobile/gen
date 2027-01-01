@@ -174,6 +174,11 @@ fn run_op(op: &Value, renderer: &mut Renderer) -> Value {
             op["app"].as_str().unwrap_or(""),
             op["text"].as_str().unwrap_or(""),
         ) }),
+        // A signal comes in, as with `adb shell signal PACKAGE JSON`.
+        "signal.post" => match crate::signals::receive(op["package"].as_str().unwrap_or(""), &op["signal"]) {
+            Ok(id) => json!({ "id": id }),
+            Err(why) => json!({ "error": why }),
+        },
         // The user taps "Allow" on gen's prompt for `package`.
         "user.allow" => {
             let package = String::from(op["package"].as_str().unwrap_or(""));

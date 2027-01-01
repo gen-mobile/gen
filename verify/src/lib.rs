@@ -1063,9 +1063,18 @@ mod anticipate_tests {
 
     #[test]
     fn request_lists_every_signal() {
-        let r = request(&signals());
+        let r = request(&signals(), None, &[]);
         assert!(r.starts_with("Signals: ["));
         assert!(r.contains("\"id\":4") && r.contains("牛乳") && r.contains("\"ageSeconds\":1"));
+    }
+
+    #[test]
+    fn the_time_and_the_next_events_come_first() {
+        let r = request(&signals(), Some("2027-01-04 08:00 Monday"), &["Stand-up \"daily\"".into()]);
+        let lines: Vec<&str> = r.lines().collect();
+        assert_eq!(lines[0], "Now: 2027-01-04 08:00 Monday");
+        assert_eq!(lines[1], r#"Upcoming events: ["Stand-up \"daily\""]"#);
+        assert!(lines[2].starts_with("Signals: [") && lines.len() == 3);
     }
 
     #[test]

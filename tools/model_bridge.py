@@ -221,21 +221,29 @@ def fake_proved_cell(messages):
 
 
 def fake_anticipate(messages):
-    """Proposals for notifications (kernel/src/anticipate.rs): a shopping
-    list when something runs out, a photo when one is asked for."""
-    signals = json.loads(messages[-1]["content"][len("Signals:"):])
+    """Proposals for signals (kernel/src/anticipate.rs): a shopping list
+    when something runs out, a photo when one is asked for, an event for a
+    dinner proposed by mail, a packing list before an event."""
+    content = messages[-1]["content"]
+    signals = json.loads(content[content.index("Signals: ") + len("Signals: "):])
     proposals = []
+
+    def propose(s, intent, because):
+        proposals.append({"intent": intent, "because": because, "signals": [s["id"]]})
+
     for s in signals:
         text = s["text"]
-        if "牛乳" in text or "買" in text:
-            proposals.append({"intent": "買い物リストを作って",
-                              "because": f"{s['from']} から「{text}」と届いたため", "signals": [s["id"]]})
+        if s["source"] == "mail" and "夕食" in text:
+            propose(s, "夕食の予定をカレンダーに入れて", f"{s['from']} からメールで誘われたため")
+        elif s["source"] == "calendar":
+            if "starts in" in text:
+                propose(s, "持ち物リストを作って", f"もうすぐ始まる予定があるため: {text.split(',')[0]}")
+        elif "牛乳" in text or "買" in text:
+            propose(s, "買い物リストを作って", f"{s['from']} から「{text}」と届いたため")
         elif "写真" in text:
-            proposals.append({"intent": "写真を撮って",
-                              "because": f"{s['from']} から写真を頼まれたため", "signals": [s["id"]]})
+            propose(s, "写真を撮って", f"{s['from']} から写真を頼まれたため")
         elif "milk" in text.lower():
-            proposals.append({"intent": "Make a shopping list",
-                              "because": f"{s['from']} says: {text}", "signals": [s["id"]]})
+            propose(s, "Make a shopping list", f"{s['from']} says: {text}")
     return json.dumps({"proposals": proposals[:3]}, ensure_ascii=False)
 
 

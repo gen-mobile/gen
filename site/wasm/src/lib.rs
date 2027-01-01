@@ -129,6 +129,12 @@ pub mod rtc {
     pub fn iso8601() -> String {
         crate::calendar::utc(crate::web::unix_secs())
     }
+    pub fn now() -> u64 {
+        crate::web::unix_secs()
+    }
+    pub fn offset() -> i64 {
+        crate::web::utc_offset()
+    }
     /// The browser knows the time and the zone it is in.
     pub fn local() -> (String, String, bool) {
         let (time, zone) = crate::calendar::local(crate::web::unix_secs(), crate::web::utc_offset());

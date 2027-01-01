@@ -106,6 +106,11 @@ pub fn run(
                 Some(crate::debug_bridge::Event::Notification(app, text)) => {
                     crate::signals::post(&app, &text);
                 }
+                Some(crate::debug_bridge::Event::Signal(package, signal)) => {
+                    if let Err(why) = crate::signals::receive(&package, &signal) {
+                        crate::println!("gen: signal from {package} refused: {why}");
+                    }
+                }
                 Some(crate::debug_bridge::Event::Speed(url, max)) => crate::net::speed(&url, max),
                 None => {}
             }
@@ -139,7 +144,8 @@ pub fn run(
         let Some(intent) = intent else {
             // Nothing asked: gen may propose something from what came in.
             crate::provider::poll_notifications();
-            if let Some(generator) = generator.as_mut().filter(|_| crate::signals::fresh()) {
+            crate::signals::tick();
+            if let Some(generator) = generator.as_mut() {
                 match generator.anticipate(&mut renderer) {
                     Ok(true) => {
                         at_home = false;

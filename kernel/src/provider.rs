@@ -291,7 +291,7 @@ fn instructions(f: &appfunctions::AppFunction, components: Option<&appfunctions:
 /// has denied notifications.
 pub fn poll_notifications() {
     let Some(provider) = provider().filter(|p| p.notifications) else { return };
-    let package = String::from(crate::signals::PACKAGE);
+    let package = String::from(crate::signals::Source::Notifications.package());
     if crate::function::registry().permissions.entry(&package) == crate::permission::Entry::Denied {
         return;
     }

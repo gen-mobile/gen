@@ -1,0 +1,112 @@
+# Mail and the calendar (kernel/src/signals.rs, docs/anticipation.md): more
+# of what gen may observe without being asked. Each is a package of its own,
+# so a yes to one is not a yes to another. Every case starts with empty
+# inboxes and no decisions, as on a new device.
+
+- name: each_source_asks_by_itself
+  description: Allowing notifications allows neither mail nor the calendar, to the model or to a Cell granted them.
+  ops:
+    - op: user.allow
+      package: notifications
+    - op: signal.post
+      package: mail
+      signal: {from: 佐藤, subject: Saturday, text: "土曜の19時に夕食はどう?"}
+    - op: function.call
+      id: "mail#list"
+      args: {}
+    - op: cell.call
+      id: "mail#list"
+      grants: ["mail#list"]
+    - op: permissions.to_ask
+      id: "calendar#list"
+    - op: function.call
+      id: "calendar#list"
+      args: {}
+  expect:
+    - allowed: true
+    - id: 1
+    - error: {$contains: "Denied"}
+    - error: {$contains: "0xfffffffffffffff9"}
+    - ask: [calendar]
+    - error: {$contains: "Denied"}
+
+- name: allowed_mail_is_listed
+  description: mail#list returns sender, subject and the beginning of the text, each on one line; `since` leaves out the ones up to that id. Ids are shared by all sources.
+  ops:
+    - op: user.allow
+      package: mail
+    - op: notifications.post
+      app: clock
+      text: alarm
+    - op: signal.post
+      package: mail
+      signal: {from: "a\nb", subject: "one\ntwo", text: "three\nfour"}
+    - op: function.call
+      id: "mail#list"
+      args: {}
+    - op: function.call
+      id: "mail#list"
+      args: {since: 2}
+  expect:
+    - allowed: true
+    - id: 1
+    - id: 2
+    - result: {mail: [{id: 2, from: "a b", subject: "one two", text: "three four", ageSeconds: {$type: integer}}]}
+    - result: {mail: []}
+
+- name: the_calendar_lists_events_soonest_first
+  description: calendar#list returns the events that are not over, by their start. An event sent again is not a new signal, and one that is over is refused.
+  ops:
+    - op: user.allow
+      package: calendar
+    - op: signal.post
+      package: calendar
+      signal: {title: later, start: 4102448400, end: 4102452000, place: 渋谷}
+    - op: signal.post
+      package: calendar
+      signal: {title: sooner, start: 4102444800, end: 4102446600}
+    - op: signal.post
+      package: calendar
+      signal: {title: later, start: 4102448400, end: 4102452000, place: 渋谷}
+    - op: signal.post
+      package: calendar
+      signal: {title: past, start: 1000000000, end: 1000000060}
+    - op: function.call
+      id: "calendar#list"
+      args: {}
+  expect:
+    - allowed: true
+    - id: 1
+    - id: 2
+    - id: null
+    - error: {$contains: "over"}
+    - result: {events: [{id: 2, title: sooner, start: "2100-01-01 00:00 Friday", end: "2100-01-01 00:30 Friday"},
+                        {id: 1, title: later, place: 渋谷, startsInMinutes: {$type: integer}}]}
+
+- name: bad_signals_are_refused
+  description: A signal without what its source must send, or of a source gen does not have, never reaches an inbox.
+  ops:
+    - op: signal.post
+      package: mail
+      signal: {subject: no sender}
+    - op: signal.post
+      package: calendar
+      signal: {title: backwards, start: 4102448400, end: 4102444800}
+    - op: signal.post
+      package: calendar
+      signal: {title: no time}
+    - op: signal.post
+      package: contacts
+      signal: {}
+    - op: user.allow
+      package: mail
+    - op: function.call
+      id: "mail#list"
+      args: {}
+  expect:
+    - error: {$contains: "from"}
+    - error: {$contains: "ends after"}
+    - error: {$contains: "start and end"}
+    - error: {$contains: "no such source"}
+    - allowed: true
+    - result: {mail: []}

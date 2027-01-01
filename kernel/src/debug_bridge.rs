@@ -111,6 +111,8 @@ pub enum Event {
     Text(String),
     /// A notification from an app (kernel/src/signals.rs).
     Notification(String, String),
+    /// A signal of a package, as its source sends it.
+    Signal(String, serde_json::Value),
     /// Measure the network with up to so many bytes of a URL.
     Speed(gen_https::Url, usize),
 }
@@ -450,6 +452,7 @@ const HELP: &str = "gen debug bridge commands (adb shell CMD, or adb exec-out CM
   input tap X Y             tap at screencap pixel (X, Y)
   input text TEXT           type a line, as on the serial console
   notify APP TEXT           a notification from APP comes in (gen may propose an Intent)
+  signal PACKAGE 'JSON'     mail or a calendar event comes in (docs/anticipation.md)
   dmesg | logcat            the kernel log (the last 16 KiB)
   boottimes                 how long each step of gen's boot took
   getprop [NAME]            device properties
@@ -547,6 +550,14 @@ impl Services for Commands<'_> {
                 }
             }
             ["notify", ..] => text("notify: give APP and TEXT"),
+            ["signal", package, signal] => match serde_json::from_str(signal) {
+                Ok(signal) => {
+                    self.events.push_back(Event::Signal(String::from(*package), signal));
+                    text("")
+                }
+                Err(e) => text(format!("signal: not JSON: {e}")),
+            },
+            ["signal", ..] => text("signal: give PACKAGE and one JSON object, in quotes"),
             ["dmesg" | "logcat", ..] => {
                 let mut log = Vec::new();
                 crate::uart::with_log(|part| log.extend_from_slice(part));

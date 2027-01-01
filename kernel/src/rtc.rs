@@ -92,8 +92,12 @@ pub fn iso8601() -> String {
 /// minutes; gen does not know where it is). Last, whether the date is more
 /// than a guess.
 pub fn local() -> (String, String, bool) {
-    let offset = crate::guest::args().get("utc_offset").and_then(|o| o.parse::<i64>().ok()).filter(|o| o.abs() <= 14 * 60).unwrap_or(0);
-    let (time, zone) = calendar::local(now(), offset);
+    let (time, zone) = calendar::local(now(), offset());
     // SAFETY: as in `set`.
     (time, zone, unsafe { KNOWN })
+}
+
+/// The user's distance from UTC in minutes.
+pub fn offset() -> i64 {
+    crate::guest::args().get("utc_offset").and_then(|o| o.parse::<i64>().ok()).filter(|o| o.abs() <= 14 * 60).unwrap_or(0)
 }

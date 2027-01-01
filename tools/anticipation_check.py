@@ -9,6 +9,8 @@ for nothing proposes nothing, "Not now" runs nothing, and after "Don't
 allow" gen never reads or asks again. Last, notifications of an app
 behind the stub provider (`--provider stub`), as an Android guest's apps
 would send them: what was there before gen asked is never proposed from.
+Mail and the calendar (from a mail file and an .ics file, through
+tools/signals_feed.py) are asked about each by itself.
 
   cargo build --manifest-path kernel/Cargo.toml
   tools/anticipation_check.py [--shots DIR]
@@ -25,9 +27,11 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import bridge_check as b  # noqa: E402
+import signals_feed as feed  # noqa: E402
 
 # Where gen's own screens put their buttons (360 x 720 surface).
 ALLOW, DENY = (180, 178), (180, 278)
+MAIL_ALLOW, CALENDAR_ALLOW = ALLOW, ALLOW
 FIRST_PROPOSAL, NOT_NOW = (180, 78), (180, 186)
 
 
@@ -47,6 +51,47 @@ def log(d):
 
 def tap(d, xy):
     d.shell("input", "tap", str(xy[0]), str(xy[1]))
+
+
+def check_mail_and_calendar(shot):
+    """Each source has its own prompt; an event about to start is a signal."""
+    proc, d = boot()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            mail, ics = os.path.join(tmp, "dinner.eml"), os.path.join(tmp, "week.ics")
+            with open(mail, "w") as f:
+                f.write("From: =?utf-8?B?5L2Q6Jek?= <sato@example.com>\nSubject: Saturday\n"
+                        "Content-Type: text/plain; charset=utf-8\n\n土曜の19時に夕食はどう?\n")
+            feed.send(d, feed.mails(mail))
+            b.check("asks before reading mail", b.wait_for(d, "asking the user whether gen may read mail"))
+            shot(d, "6-mail-ask")
+            tap(d, MAIL_ALLOW)
+            b.check("proposes from mail", b.wait_for(d, "anticipation: 1 signal(s), 1 proposal(s)"))
+            shot(d, "7-mail-proposals")
+            tap(d, FIRST_PROPOSAL)
+            b.check("a tap runs the mail's proposal", b.wait_for(d, 'accepted the proposal "夕食の予定をカレンダーに入れて"'))
+            now = time.time()
+            utc = lambda t: time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(t))  # noqa: E731
+            event = "BEGIN:VEVENT\r\nSUMMARY:{}\r\nDTSTART:{}\r\nDTEND:{}\r\nEND:VEVENT\r\n"
+            with open(ics, "w", newline="") as f:
+                f.write("BEGIN:VCALENDAR\r\n"
+                        + event.format("昨日の会議", utc(now - 90000), utc(now - 86400))
+                        + event.format("引っ越しの\r\n 下見", utc(now + 1808), utc(now + 5400)) + "END:VCALENDAR\r\n")
+            feed.send(d, feed.events(ics, now))
+            b.check("the calendar has its own prompt",
+                    b.wait_for(d, "asking the user whether gen may read calendar"))
+            tap(d, CALENDAR_ALLOW)
+            b.check("a far event proposes nothing", b.wait_for(d, "anticipation: 1 signal(s), 0 proposal(s)"))
+            b.check("30 minutes before, it is a signal again", b.wait_for(d, "an event is about to start", 30))
+            time.sleep(2)
+            b.check("proposes before the event", log(d).count("anticipation: 1 signal(s), 1 proposal(s)") == 2)
+            shot(d, "8-event-proposals")
+            feed.send(d, feed.events(ics, time.time()))
+            time.sleep(1)
+            b.check("an event sent twice is one signal", log(d).count("from calendar") == 2)
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def main():
@@ -128,6 +173,8 @@ def main():
         finally:
             proc.kill()
             proc.wait()
+
+    check_mail_and_calendar(shot)
 
     if b.FAILED:
         print("FAILED:", ", ".join(b.FAILED))

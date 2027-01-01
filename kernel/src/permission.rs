@@ -62,8 +62,8 @@ pub enum Kind {
 }
 
 /// gen's own packages that read a sensor, or what reaches the user, such
-/// as their notifications: they ask the user first, like an app.
-pub const SENSORS: [&str; 2] = ["camera", "notifications"];
+/// as their mail: they ask the user first, like an app.
+pub const SENSORS: [&str; 4] = ["camera", "notifications", "mail", "calendar"];
 
 /// The kind of a device Function of `package`.
 pub fn device_kind(package: &str) -> Kind {
