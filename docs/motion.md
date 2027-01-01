@@ -50,6 +50,24 @@ stopped, where the joints ended, and, for the pose furthest from where it
 began, where the hands, face and so on were (`where`, in cm) and the URL of a
 drawing (`gen-photo:`, as for the camera).
 
+## What a real model makes of words
+
+Tried 2027-01-01 with Claude, in sessions that saw nothing but gen's
+requests, moving the MuJoCo body:
+
+| Words | What it did |
+| --- | --- |
+| 伸びをしたい | 7 poses: arms up, back and neck bent back, down again |
+| うなずいて | 4 poses: the neck forward and back, twice |
+| 右手で鼻をさわって | Knowing only angles, it ended 9.5 cm from the nose. Told where the hand and nose are (`where`), 3 cm, then 1 to 2 cm on its own second try |
+| 両手を頭の上にのせて | The body leaned forward under the raised arms. Told that unnamed joints are loose, and where the top of the head is, both hands were on it at the first try |
+
+It also wrote `motion#step` with its proof, accepted by Lean at the first
+attempt. These are single runs, not a rate of success, and the small model
+on the device has not been tried.
+
+![Three movements the model made from words](https://raw.githubusercontent.com/gen-mobile/gen-motion/main/docs/images/words.gif)
+
 ## Rules
 
 1. **The user holds it.** `motion` is a package of its own, of kind
@@ -148,8 +166,8 @@ asks for its own permission.
 
 ## Next
 
-- **Where the movement goes**: poses that are safe together, and targets in
-  space ("touch your nose") instead of angles.
+- **Where the movement goes**: poses that are safe together (nothing stops a
+  hand from hitting the face), and targets in space instead of angles.
 - **Reading a real pose** from the camera, still moving only the simulation.
 - **Real actuators** (electrical muscle stimulation, haptic cues, an
   exoskeleton) are a separate decision. They need limits and a stop in
