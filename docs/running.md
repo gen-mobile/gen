@@ -127,7 +127,7 @@ What differs from the emulated machine:
 the model with its ears ([voice.md](voice.md)), a disk that keeps what gen
 made, the network, the debug bridge on a free port, and the Mac's
 microphone and camera through checkouts of gen-mic and gen-camera beside
-gen's. What is missing is left out, and it says so.
+gen's or in `~/gen-pixel8/`. What is missing is left out, and it says so.
 
 ```sh
 tools/virtual_phone.py --install-model talk.gguf   # the first time
@@ -141,6 +141,9 @@ tools/virtual_phone.py                             # from then on
   screen means that only zeros came: the input is muted or an app's virtual
   one, or the terminal is not allowed to use it (System Settings > Privacy &
   Security > Microphone, then open the terminal again).
+- "写真を撮って" takes a picture with the Mac's camera once gen's own screen
+  has asked; macOS asks too, for the terminal. `--picture testcard` takes a
+  test picture instead.
 - Closing the window or Ctrl-C in the terminal stops the helpers too.
 - Its disks are in `tmp/phone/`; delete `store.img` for a gen that has
   forgotten everything.

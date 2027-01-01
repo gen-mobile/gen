@@ -148,9 +148,22 @@ finds its partitions on the virtio-blk disk, mounts `system`, `vendor` and
 the rest from `super`, second-stage init formats and encrypts `userdata`
 on first boot, zygote starts after about two minutes of guest time, and
 Android finishes booting (`sys.boot_completed`, the launcher running)
-after about 33 minutes, with gen's release build. On hardware with
-virtualization it would be a fraction of that; TCG emulates every
+after about 33 minutes, with gen's release build: TCG emulates every
 instruction.
+
+On an M4 Mac the same bundle boots on the Mac's own cores, with five vCPUs:
+
+```sh
+(cd kernel && cargo build --release)
+tools/qemu.py --kernel kernel/target/aarch64-unknown-none/release/gen-kernel \
+    --accel hvf --guest cf.bundle --guest-gib 2 --guest-disk cf.disk \
+    --smp 5 --seconds 300
+```
+
+From the start of that command, on a fresh disk, `sys.boot_completed` came
+after 41 s and the AppFunctions provider after 44 s. With a second virtual
+machine running beside it, it took 50 to 60 s (three boots). One vCPU took
+about two minutes.
 
 What it took beyond the boot images, all in gen-AppFunctions'
 `cf_bundle.py` and `cf_disk.py`, because gen has none of Cuttlefish's
