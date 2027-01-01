@@ -33,6 +33,12 @@ three times:
 | Published | `tools/registry.py publish` and `verify` (gen-registry's CI) | the proof again, that the proved program compiles to exactly the bundle's code, and that Lean's value of the program is each example's result |
 | Pulled | the device that pulls it | the same as at publishing, before the Function is registered |
 
+A formula ([llm.md](llm.md#formulas-functions-the-small-model-makes)) is
+checked at the same three places. Its proof is made by gen from the published
+source, so the bundle carries none: whoever checks it makes it again. It shows
+that the Cell calculates what the formula says, and the offer screen shows the
+formula.
+
 A proved Cell's language has no system calls: it cannot reach any other
 Function, the network or storage. So its proof is also the evidence that
 it is harmless; it can only compute integers from integers.
@@ -66,10 +72,16 @@ One JSON file per published Function:
 }
 ```
 
-- `function.kind` is `proved` (with `params`, the integer arguments, and
+- `function.made` (optional) says who wrote it: `{"model", "intent", "lean"}`,
+  the model, the words of the user it was made for, and whether Lean checked
+  it there. It is signed, but it is what the publisher says; nothing can check
+  it, and the offer screen words it so.
+- `function.kind` is `formula`, `proved` (with `params`, the integer arguments, and
   `spec`, the accepted contract or `null` for a spec kept in
   [proofs/](../proofs)) or `cell` (with `grants`, the Functions the Cell
-  may call). `code` is the machine code gen runs, in hex.
+  may call). A `formula` has `{"source", "inputs"}` instead: the Python the
+  model wrote, and the kind and decimals of each argument. gen compiles it
+  again and refuses the bundle if `code` differs. `code` is the machine code gen runs, in hex.
 - `examples` are run on the device before the Function is kept. A proved
   Cell's results must match exactly; a plain Cell's must have the same
   shape (keys and types), since it may read the clock or roll a die.
@@ -114,7 +126,7 @@ kernel/src/generator.rs):
 2. gen checks each bundle: format, id, digest, signature, publisher name,
    code size, grants that this device has (a Cell cannot bring a device
    Function along: `camera#capture` must already exist), a proof for a
-   proved Cell, 1 to 8 examples. A bundle that fails is logged and skipped.
+   proved Cell, a formula that compiles to the bundle's code, 1 to 8 examples. A bundle that fails is logged and skipped.
 3. gen shows the first bundle that passed on its own screen
    (`gen.system`, which the model cannot draw):
 
@@ -156,6 +168,15 @@ tools/registry.py verify ../gen-registry --proved-only
 was tested with. `--asm` publishes a hand-written Cell with `--example`s.
 `publish` refuses a bundle Lean does not accept.
 
+The Store also knows what the user said when the Function was made. Those
+words may be private, so `publish` leaves them out; `--intent "how much to
+tip"` publishes what you write instead. The model's name is published.
+
+`wishes --store tmp/gen.img` lists the Functions that device needed and its
+model could not write, and why. Write one by any means, publish it, and the
+device is offered it the next time it is missing: what a device lacks is the
+list of what to develop.
+
 ## Pulling
 
 ```sh
@@ -182,7 +203,8 @@ directory or an https URL. Proved Cells need Lean on the host
 checks that gen installs the honest one and refuses each broken one:
 changed code, a recomputed digest without the key, a renamed publisher,
 someone else's key, the wrong Function, a grant the device lacks, a proved
-Cell without its proof, no examples, an example that does not hold.
+Cell without its proof, no examples, an example that does not hold, a
+formula with the code of another.
 
 `tools/network_check.py` runs the whole way on gen's own screens, with a
 registry on this machine: the user takes a Function, refuses the server

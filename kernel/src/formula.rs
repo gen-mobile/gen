@@ -35,6 +35,8 @@ pub const DROP: &str = "gen_formula_drop";
 
 /// Items of a list argument at most.
 const MAX_ITEMS: usize = 16;
+/// The most numbers gen adds to the caller's.
+const MAX_GIVEN: usize = 40;
 /// Decimals of an argument at most.
 const MAX_DECIMALS: u32 = 6;
 /// Decimals of a result that was not rounded and does not end earlier.
@@ -381,7 +383,7 @@ impl Formula {
     }
 
     fn build(source: &str, def: &Def, inputs: Vec<Input>) -> Result<Formula, String> {
-        let mut maker = Maker { given: Vec::new(), texts: Vec::new(), first_given: 0, in_list: false };
+        let mut maker = Maker { given: Vec::new(), texts: Vec::new(), first_given: 0, in_list: false, each: MAX_ITEMS, drawn: false };
         let mut env = BTreeMap::new();
         let mut at = 0;
         for input in &inputs {
@@ -405,7 +407,7 @@ impl Formula {
         maker.first_given = at;
         let returned = maker.block(&def.body, env)?.ok_or("the function does not return anything on some way through it")?;
         let (program, outputs) = maker.outputs(returned, &inputs)?;
-        if !inputs.is_empty() && !(0..maker.first_given).any(|k| program.uses(k)) {
+        if !inputs.is_empty() && !(0..program.params.len()).any(|k| program.uses(k)) {
             return Err(String::from("calculate with the arguments: do not write the answer of this one call"));
         }
         let code = program.compile()?;
@@ -516,7 +518,10 @@ impl Formula {
 
     /// The formula for people: its lines without Python's frame.
     pub fn lines(&self) -> Vec<String> {
-        self.source.lines().skip(1).filter(|l| !l.trim_start().starts_with('#')).map(for_people).collect()
+        self.source.lines().skip(1).filter(|l| !l.trim_start().starts_with('#')).map(for_people)
+            // `return {"bmi": bmi}` says nothing new.
+            .filter(|l| l.split_once(" = ").is_none_or(|(a, b)| a.trim() != b.trim()))
+            .collect()
     }
 
     /// For Lean, when one is at hand: the spec as tools/pcc.py takes it (the
@@ -1169,6 +1174,10 @@ struct Maker {
     texts: Vec<String>,
     first_given: usize,
     in_list: bool,
+    /// In a list, random numbers are given for so many items.
+    each: usize,
+    /// Were they?
+    drawn: bool,
 }
 
 fn one() -> Expr {
@@ -1483,15 +1492,21 @@ impl Maker {
         {
             return Ok(Expr::arg(self.first_given + i));
         }
-        if self.in_list {
-            return Err(String::from("no random inside [... for ...]: write each one"));
-        }
-        if self.given.len() >= 16 {
+        let name = if kind == Kind::Today { "today" } else { "random" };
+        // Each item of a list gets a random number of its own.
+        let many = if self.in_list && kind == Kind::Random { self.each } else { 1 };
+        if self.given.len() + many > MAX_GIVEN {
             return Err(String::from("too many random numbers"));
         }
-        let name = if kind == Kind::Today { "today" } else { "random" };
-        self.given.push(Input { name: String::from(name), kind });
-        Ok(Expr::arg(self.first_given + self.given.len() - 1))
+        let first = self.first_given + self.given.len();
+        self.given.extend((0..many).map(|_| Input { name: String::from(name), kind: kind.clone() }));
+        if many == 1 {
+            return Ok(Expr::arg(first));
+        }
+        self.drawn = true;
+        Ok((1..many).fold(Expr::arg(first), |rest, i| {
+            Expr::ite(Expr::binary(Op::Eq, Expr::idx(), Expr::lit(i as i64)), Expr::arg(first + i), rest)
+        }))
     }
 
     fn known(&mut self, ast: &Ast, env: &Env) -> Result<Known, String> {
@@ -1608,9 +1623,17 @@ impl Maker {
                 let mut env = env.clone();
                 env.insert(name.clone(), Known { value: *source, ok: None });
                 self.in_list = true;
+                self.each = most.unwrap_or(MAX_ITEMS).clamp(1, MAX_ITEMS);
+                self.drawn = false;
                 let item = self.known(item, &env);
                 self.in_list = false;
                 let item = item?;
+                // No more items than random numbers, or no answer.
+                let (most, enough) = if self.drawn && most.is_none_or(|n| n > MAX_ITEMS) {
+                    (Some(MAX_ITEMS), Some(less(&len, &Expr::lit(MAX_ITEMS as i64 + 1))))
+                } else {
+                    (most, None)
+                };
                 // A check that is the same for every item is made once.
                 let ok = match (item.ok, most) {
                     (Some(ok), _) if !ok.has_idx() => Some(Expr::ite(less(&Expr::lit(0), &len), ok, one())),
@@ -1621,7 +1644,7 @@ impl Maker {
                     (Some(_), None) => return Err(String::from("a division inside the list could be by zero")),
                     (None, _) => None,
                 };
-                Ok(Known { value: Val::List { len, most, filled, item: Box::new(item.value) }, ok: both_ok(&list.ok, &ok) })
+                Ok(Known { value: Val::List { len, most, filled, item: Box::new(item.value) }, ok: both_ok(&both_ok(&list.ok, &enough), &ok) })
             }
             Ast::Table(items) => {
                 let mut ok = None;

@@ -57,6 +57,10 @@ User: Show my notifications
 You: @notifications#list {}
 User: 2400円を5人で割り勘
 You: @money#split {"total": 2400, "people": 5}
+Function results: [{"id": "money#split", "result": {"share": 480}}]
+You:
+# 割り勘
+1人 480円
 User: コインを投げて
 You: @coin#flip {}
 User: roll two dice

@@ -58,6 +58,7 @@ FORMULAS = [
     ("until", 'def until(date):\n    return {"days": date - today()}', {"date": "2027-08-01"}, [{"date": "2026-02-28"}]),
     ("fare", 'def fare(km, kind):\n    rate = {"bus": 20, "train": 35.5}[kind]\n    return {"yen": max(210, km * rate)}',
      {"km": 12, "kind": "train"}, [{"km": 3, "kind": "bus"}]),
+    ("dice", 'def dice(count):\n    return {"rolls": [min(1, random(1, 6)) + i for i in range(count)]}', {"count": 2}, [{"count": 16}]),
     ("time", 'def time(distance, speed):\n    h = distance / speed\n    hours = int(h)\n    return {"hours": hours, "minutes": int((h - hours) * 60)}',
      {"distance": 250, "speed": 80}, [{"distance": 99, "speed": 7}]),
 ]
@@ -92,7 +93,7 @@ def in_python(source, args):
     """What Python itself returns for the formula."""
     def days(y, m, d):
         return (datetime.date(int(y), int(m), int(d)) - datetime.date(1970, 1, 1)).days
-    scope = {"days": days, "today": lambda: TODAY, "pi": math.pi}
+    scope = {"days": days, "today": lambda: TODAY, "pi": math.pi, "random": random.randint}
     exec(source, scope)  # one of FORMULAS above, never a model's
     given = {k: days(*v.split("-")) if isinstance(v, str) and re.fullmatch(r"\d+-\d+-\d+", v) else v for k, v in args.items()}
     return scope[re.match(r"def (\w+)", source)[1]](**given)

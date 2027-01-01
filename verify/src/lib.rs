@@ -2274,6 +2274,18 @@ mod formula_tests {
         let f = Formula::new("def f(a, age):\n    return {\"c\": a * 2}", r#"{"a":3,"age":4}"#).unwrap();
         assert_eq!(f.unused(), ["age"]);
         assert!(f.takes_arguments() && f.certain());
+        let dice = Formula::new("def f(count):\n    return {\"sum\": random(1, 6) + random(1, 6)}", r#"{"count":2}"#).unwrap();
+        assert_eq!(dice.unused(), ["count"]);
+        // Each item is drawn by itself, and there is an end to them.
+        let dice = Formula::new("def f(count):\n    return {\"rolls\": [random(1, 6) for _ in range(count)]}", r#"{"count":2}"#).unwrap();
+        let roll = |count: &str| {
+            let mut n = 0;
+            let mut random = || { n += 1; n << 11 };
+            let raw = dice.encode(count, &mut Given { random: &mut random, today: 0 }).unwrap();
+            dice.decode(&dice.program.run(&raw).unwrap(), count)
+        };
+        assert_eq!(roll(r#"{"count":3}"#).unwrap(), r#"{"rolls":[2,3,4]}"#);
+        assert!(matches!(roll(r#"{"count":17}"#), Err(Refused::Answer(_))));
         let coin = Formula::new("def f():\n    return {\"side\": choice([\"heads\", \"tails\"])}", "{}").unwrap();
         assert!(!coin.takes_arguments() && !coin.certain());
         assert_eq!(call(&coin, "{}").unwrap(), r#"{"side":"tails"}"#);

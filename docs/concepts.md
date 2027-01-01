@@ -162,9 +162,11 @@ The Store keeps surfaces' data models, Cells, and the provenance of each
 evicted, as unused pages are, so the device converges on what its user needs.
 The first version keeps Cells (code, grants, instructions, use count, last
 use on a logical clock) and the top surface with its data model, as one JSON
-document on a virtio-blk disk. Each Cell keeps its provenance: the registry
-bundle it came from, if any, the example it was tested with and, for a
-proved Cell, its proof, so it can be published.
+document on a virtio-blk disk. Each Cell keeps its provenance: which model
+wrote it and for which words of the user, the registry bundle it came from,
+if any, the example it was tested with and, for a proved Cell, its proof, so
+it can be published. It also keeps the Functions that were needed and could
+not be made.
 
 ## Layers
 

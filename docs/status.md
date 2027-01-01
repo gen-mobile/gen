@@ -14,6 +14,7 @@ What gen can do, where it runs, and what comes next. The design is in
 | The model on the device ([llm.md](llm.md)) | yes, slowly (emulated) | yes, about 5 s for a screen (2026-12-23) | no |
 | Talking to gen ([voice.md](voice.md)) | yes, with a gen-mic sound source | yes, with a sound source; the phone's own microphone listens, not yet tried with speech | no |
 | Generated screens (a tap counter generated from a tap) | yes | yes | yes |
+| Functions the small model writes as formulas ([llm.md](llm.md#formulas-functions-the-small-model-makes)) | yes | same code, not yet tried on the phone | no |
 | Function fault: Cells generated, test-run, repaired, registered | yes | same code, not yet tried on the phone | yes (Cells interpreted) |
 | Store: Cells and the last screen survive a reboot | virtio-blk | not yet (UFS works; no Store partition yet) | localStorage |
 | Per-language CJK glyphs | yes | yes | yes |
@@ -35,13 +36,13 @@ and [compatibility.md](compatibility.md).
 
 ## Not done yet
 
-- **More from the on-device model** ([llm.md](llm.md)): writing Cells, running
+- **More from the on-device model** ([llm.md](llm.md)): Functions that are more
+  than a calculation (roots, loops, other Functions), running
   beside an Android guest, and watching the temperature while it computes.
 - **Voice without a computer** ([voice.md](voice.md)): the audio processor's
   firmware from the phone's own storage, and measuring real voices.
 - **The rest of a phone**, each built when something needs it: storage on
   the Pixel 8 (so its Cells persist), typing on the phone.
-- **Provenance in the Store**: which Intent and which model made each Cell.
 - **Wider compatibility**: client-side validation functions of A2UI
   (the `validation_result` suite), and discovery across gen's and apps'
   Functions together (level F3 in [compatibility.md](compatibility.md)).

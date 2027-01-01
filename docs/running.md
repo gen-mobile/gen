@@ -35,6 +35,11 @@ tools/qemu.py --model manual --control tmp/ctl --disk tmp/gen.img
 # The model that runs inside gen itself (docs/llm.md; very slow in QEMU).
 tools/fetch_model.py model.gguf
 tools/qemu.py --local-model model.gguf --control tmp/ctl
+
+# The same model outside QEMU, in llama.cpp, with the same prompts: fast enough
+# to try requests. `small` is a fake that answers like it (tip, bmi, coin).
+llama-server -m model.gguf -c 4096 -np 1 --port 8089 --jinja --reasoning-budget 0 &
+GEN_LLAMA=http://127.0.0.1:8089 tools/qemu.py --model llama --interactive
 ```
 
 | Home (static) | After "Count my taps" and two taps | After typing "roll a die" |

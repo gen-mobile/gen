@@ -1752,13 +1752,23 @@ fn offer_surface(c: &Candidate, ja: bool) -> String {
     // What a formula calculates can be read; who wrote a Function, told.
     let mut about = instructions;
     if let Implementation::Formula(f) = &c.implementation {
-        about = f.lines().iter().take(6).map(|l| l.trim()).collect::<Vec<_>>().join("; ");
-    }
-    if let Some(made) = c.made.as_ref().filter(|m| !m.model.is_empty()) {
-        about.push_str(&format!(" {} {}", t("書いたモデル:", "Written by:"), made.model));
-        if !made.intent.is_empty() {
-            about.push_str(&format!("{} \"{}\"", t("、きっかけ:", ", for:"), made.intent));
+        let lines = f.lines();
+        about = lines.iter().take(6).map(|l| l.trim()).collect::<Vec<_>>().join("; ");
+        if lines.len() > 6 {
+            about.push_str("; ...");
         }
+    }
+    let mut publisher = format!("{} {} ({})", t("発行元:", "Publisher:"), c.origin.publisher, sources::fingerprint(&c.origin.key));
+    // Signed, but nothing here can check it: it is what the publisher says.
+    if let Some(made) = c.made.as_ref().filter(|m| !m.model.is_empty() || !m.intent.is_empty()) {
+        publisher.push_str(t("。発行元によると、", ". It says this was written"));
+        if !made.model.is_empty() {
+            publisher.push_str(&if ja { format!("{} が", made.model) } else { format!(" by {}", made.model) });
+        }
+        if !made.intent.is_empty() {
+            publisher.push_str(&if ja { format!("「{}」のために", made.intent) } else { format!(" for \"{}\"", made.intent) });
+        }
+        publisher.push_str(t("書いたもの", ""));
     }
     let button = |cid: &str, label: &str, action: &str, primary: bool| {
         let mut b = json!({"id": cid, "component": "Button", "child": format!("{cid}_label"),
@@ -1774,8 +1784,7 @@ fn offer_surface(c: &Candidate, ja: bool) -> String {
         json!({"id": "title", "component": "Text", "text": t("# 機能をレジストリから取りますか?", "# Take this from a registry?")}),
         json!({"id": "function", "component": "Text", "text": c.id}),
         json!({"id": "about", "component": "Text", "variant": "caption", "text": about}),
-        json!({"id": "publisher", "component": "Text", "variant": "caption", "text": format!(
-            "{} {} ({})", t("発行元:", "Publisher:"), c.origin.publisher, sources::fingerprint(&c.origin.key))}),
+        json!({"id": "publisher", "component": "Text", "variant": "caption", "text": publisher}),
         json!({"id": "reach", "component": "Text", "variant": "caption", "text": reach}),
         json!({"id": "checks", "component": "Text", "variant": "caption", "text": checks}),
     ];

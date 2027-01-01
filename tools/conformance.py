@@ -44,6 +44,7 @@ import xml.etree.ElementTree as ET
 
 import provider_check
 import camera_stub
+import formula_check
 import provider_stub
 import registry
 
@@ -412,6 +413,9 @@ def gen_cases():
     return cases
 
 
+TIP = 'def tip(bill, percent):\n    return {"tip": bill * percent / 100}'
+
+
 def registry_cases():
     """Bundles built here and signed with a throwaway key: one honest, the
     rest each broken in one way gen must notice (kernel/src/registry.rs)."""
@@ -441,6 +445,11 @@ def registry_cases():
     foreign_key["publisher"]["key"] = registry.public_key(other).hex()
     proved = dict(dice, kind="proved", params=["total"], spec=None)
     proved.pop("grants")
+
+    made = formula_check.ask(formula_check.build(), [{"source": TIP, "args": {"bill": 48, "percent": 15}}])[0]
+    tip = {"id": "money#tip", "kind": "formula", "instructions": "A tip.", "code": made["code"],
+           "formula": {"source": TIP, "inputs": made["inputs"]}, "made": {"model": "a model", "intent": "a tip", "lean": False}}
+    tipped = [{"args": {"bill": 48, "percent": 15}, "result": {"tip": 7.2}, "exact": True}]
 
     def case(name, ops, expect):
         def grade(obs):
@@ -477,6 +486,26 @@ def registry_cases():
              [check(bundle(dict(dice, id="dice#d6"), [{"args": {}, "result": {"value": "four"}, "exact": False}]),
                     fid="dice#d6", op="registry.pull"),
               {"op": "function.call", "id": "dice#d6", "args": {}}],
+             [{"refused": {"$contains": "example 1"}}, {"error": {"$contains": "NotFound"}}]),
+        # A formula is published as its source: gen compiles it again.
+        case("formula_installs_and_calculates",
+             [check(bundle(tip, tipped), fid="money#tip"), check(bundle(tip, tipped), fid="money#tip", op="registry.pull"),
+              {"op": "function.call", "id": "money#tip", "args": {"bill": 80, "percent": 15}},
+              # More decimals than the published Cell takes: made again.
+              {"op": "function.call", "id": "money#tip", "args": {"bill": 48.5, "percent": 15}},
+              {"op": "function.call", "id": "functions#origin", "args": {}}],
+             [{"ok": {"kind": "formula", "grants": []}}, {"installed": "money#tip"}, {"result": {"tip": 12}},
+              {"result": {"tip": 7.275}},
+              {"result": {"functions": [{"id": "money#tip", "writtenBy": "a model", "madeFor": "a tip"}]}}]),
+        case("formula_with_the_code_of_another_is_refused",
+             [check(bundle(dict(tip, formula=dict(tip["formula"], source=TIP.replace("* percent", "+ percent"))), tipped), fid="money#tip")],
+             [{"refused": {"$contains": "does not compile to"}}]),
+        case("formula_that_is_not_one_is_refused",
+             [check(bundle(dict(tip, formula=dict(tip["formula"], source="import os\n" + TIP)), tipped), fid="money#tip")],
+             [{"refused": {"$type": "string"}}]),
+        case("formula_with_a_wrong_example_is_refused",
+             [check(bundle(dict(tip, id="money#tips"), [dict(tipped[0], result={"tip": 8})]), fid="money#tips", op="registry.pull"),
+              {"op": "function.call", "id": "money#tips", "args": {"bill": 80, "percent": 15}}],
              [{"refused": {"$contains": "example 1"}}, {"error": {"$contains": "NotFound"}}]),
         case("registries_can_be_turned_off",
              [{"op": "function.call", "id": "registry#set", "args": {"mode": "off"}}],

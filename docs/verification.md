@@ -249,6 +249,21 @@ pip install unicorn && tools/pcc_selftest.py
 tools/qemu.py --model fake --type "split 1000 between 3"
 ```
 
+### Formulas
+
+A small model on the device writes no proofs, only a few lines of Python
+([llm.md](llm.md#formulas-functions-the-small-model-makes)). gen turns them
+into a program of the same language and, with Lean at hand, into a spec and a
+proof too: the spec is the calculation as gen read it, in ordinary arithmetic.
+That proves less than a spec the user agreed to: it says that the Cell
+calculates the formula, not that the formula is right. So the user is shown
+the formula.
+
+The device compiles these programs itself (kernel/src/cell_program.rs).
+`tools/formula_check.py` requires the same bytes from it as from `tools/pcc.py`
+and clang for random programs, the results Python gives for a set of formulas,
+and Lean's agreement with each of them.
+
 ## 3. Contracts: who says the spec is right?
 
 A proof shows that code meets its spec, not that the spec is what the user
