@@ -404,24 +404,13 @@ fn shortened(text: &str) -> String {
 
 impl ModelBackend for Local {
     fn complete(&mut self, system: &str, messages: &[Message]) -> Result<String, String> {
-        if system == anticipate::SYSTEM_PROMPT && self.is_here() {
-            return self.complete_here(system, messages);
+        if system == anticipate::SYSTEM_PROMPT && self.session().is_some() {
+            return self.reply(system, messages, MAX_REPLY, &mut |_| true);
         }
         match &mut self.host {
             Some(host) => host.complete(system, messages),
             None => Err(String::from("the model on this device does not write Cells, and no other is connected")),
         }
-    }
-
-    fn complete_here(&mut self, system: &str, messages: &[Message]) -> Result<String, String> {
-        if self.session().is_none() {
-            return Err(String::from("the model on this device is not ready"));
-        }
-        self.reply(system, messages, MAX_REPLY, &mut |_| true)
-    }
-
-    fn is_here(&mut self) -> bool {
-        self.session().is_some()
     }
 
     fn dialect(&mut self) -> Dialect {

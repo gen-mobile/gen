@@ -117,7 +117,7 @@ On a Pixel 8: see [docs/hardware.md](docs/hardware.md).
 | [docs/providers.md](docs/providers.md) | Calling the AppFunctions of existing apps |
 | [docs/camera.md](docs/camera.md) | The camera Functions, photos on screen, and frame sources ([gen-camera](https://github.com/gen-mobile/gen-camera)) |
 | [docs/voice.md](docs/voice.md) | Talking to gen: the button, the model's ears, and sound sources ([gen-mic](https://github.com/gen-mobile/gen-mic)) |
-| [docs/anticipation.md](docs/anticipation.md) | Intents gen proposes before the user asks: from notifications now, the user's own state later |
+| [docs/anticipation.md](docs/anticipation.md) | Intents gen proposes before the user asks: from notifications, mail, the calendar and the user's own body |
 | [docs/registry.md](docs/registry.md) | Function registries: publish what a device generated, pull it elsewhere, Lean-checked |
 | [docs/network.md](docs/network.md) | HTTPS only: how that is enforced, asked about and checked |
 | [docs/wifi.md](docs/wifi.md) | The Pixel 8's Wi-Fi chip: how gen starts it, joins a network and confines it |

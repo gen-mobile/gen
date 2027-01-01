@@ -246,7 +246,7 @@ pub fn reduce_body(step: impl FnMut(&str) -> Result<String, String>) -> Result<(
 
 /// Read the states through `body#states`, permission check included. Only
 /// anticipation does: for everyone else that Function fails, so a state
-/// cannot reach a conversation, and with it a model elsewhere.
+/// cannot reach a conversation, and with it a model.
 pub fn body_states(registry: &mut Registry, args: &str) -> Result<String, Error> {
     all().body_open = true;
     let result = registry.call(Source::Body.list(), args);
