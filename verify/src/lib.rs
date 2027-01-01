@@ -1773,6 +1773,16 @@ mod sketch_tests {
     use super::sketch::*;
     use serde_json::{json, Value};
 
+    /// A Function that is added makes the prompt longer and changes nothing
+    /// before, or the model would have to read all of it again.
+    #[test]
+    fn a_new_function_comes_last() {
+        let none = crate::sketch::system_prompt("- a#b(): x\n", "");
+        let one = crate::sketch::system_prompt("- a#b(): x\n", "- c#d(): y\n");
+        let two = crate::sketch::system_prompt("- a#b(): x\n", "- c#d(): y\n- e#f(): z\n");
+        assert!(one.starts_with(&none) && two.starts_with(&one) && two.ends_with("- e#f(): z"));
+    }
+
     #[test]
     fn speech_is_told_like_typing() {
         assert_eq!(told("Intent (spoken by the user, so a word may be misheard): 今何時"), "今何時");

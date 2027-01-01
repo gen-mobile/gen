@@ -1841,11 +1841,25 @@ fn internal(id: &str) -> bool {
 /// Every enabled Function as the model sees it, one line each:
 /// `- id(arguments): instructions`.
 pub fn function_list() -> String {
-    let mut functions = String::new();
+    let (device, made) = function_lists();
+    device + &made
+}
+
+/// The Functions that come with the device, and those made here or pulled.
+fn function_lists() -> (String, String) {
+    let (mut device, mut made) = (String::new(), String::new());
     for f in registry().iter().filter(|f| f.enabled && !internal(&f.id)) {
-        functions.push_str(&format!("- {}{}: {}\n", f.id, f.signature(), f.instructions));
+        let cell = matches!(f.implementation, Implementation::Cell { .. } | Implementation::ProvedCell { .. } | Implementation::Formula(_));
+        let list = if cell { &mut made } else { &mut device };
+        list.push_str(&format!("- {}{}: {}\n", f.id, f.signature(), f.instructions));
     }
-    functions
+    (device, made)
+}
+
+/// What a small model is told; the one on the device reads it ahead.
+pub fn sketch_prompt() -> String {
+    let (device, made) = function_lists();
+    sketch::system_prompt(&device, &made)
 }
 
 fn cell_system_prompt() -> String {
@@ -1885,12 +1899,12 @@ Answer with exactly one line of JSON and nothing else:
 }
 
 fn system_prompt(dialect: Dialect, specs: &[(String, String)]) -> String {
+    if dialect == Dialect::Sketch {
+        return sketch_prompt();
+    }
     let mut functions = function_list();
     for (id, description) in specs.iter().filter(|(id, _)| registry().get(id).is_none() && !internal(id)) {
         functions.push_str(&format!("- {id}: {description} (generated with a proof on first use)\n"));
-    }
-    if dialect == Dialect::Sketch {
-        return sketch::system_prompt(&functions);
     }
     format!(
         r##"You are the Generator inside gen, a mobile operating system with no apps.
