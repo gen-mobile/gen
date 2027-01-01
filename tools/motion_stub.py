@@ -3,7 +3,8 @@
 
 Speaks `gen-motion/1` for a body of a few joints that go straight where
 they are told, and draws one arm. Needs nothing beyond
-Python. The body that moves like one is tools/motion_body.py.
+Python. The body that moves like one is gen-motion's
+(github.com/gen-mobile/gen-motion).
 
     tools/motion_stub.py SOCKET [--hold JOINT]   listen on a Unix socket (QEMU connects)
 
