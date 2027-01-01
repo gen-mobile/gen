@@ -238,7 +238,16 @@ pub extern "C" fn gen_tap(x: u32, y: u32) -> u32 {
             web::set_output(action);
             1
         }
-        None => 0,
+        None => {
+            let d = device();
+            if d.renderer.toggle(x, y) {
+                if let Err(e) = d.store.save(registry(), &d.renderer, d.generator.history()) {
+                    println!("gen: store: could not save: {e}");
+                }
+                draw(false);
+            }
+            0
+        }
     }
 }
 

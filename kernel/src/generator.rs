@@ -211,7 +211,11 @@ impl Generator {
                 None => return Ok(()), // a revised contract is on screen
             }
         } else {
-            self.push("user", intent.told());
+            let told = match renderer.ticks() {
+                Some(ticks) => format!("{}\n{ticks}", intent.told()),
+                None => intent.told(),
+            };
+            self.push("user", told);
         }
         self.converse(renderer)
     }
@@ -1566,8 +1570,9 @@ digits and underscores. Supported components:
 - Divider {{}}, TextField {{label, value}}, CheckBox {{label, value}}, Icon {{name}}
 Any string value may be {{"@path":"/a/b"}} to read the dataModel.
 Only a Button with an "event" action reports a tap back to you, as an A2UI
-action intent. CheckBox, TextField and every other component only display
-values; to let the user change something, give them a Button.
+action intent. gen ticks a CheckBox itself when the user taps it, and tells
+you with the next intent. TextField and every other component only display
+values; to let the user change something else, give them a Button.
 
 The screen does not scroll, so everything must fit in 720px. Sizes, with
 the full 328px width: body text is about 40 Latin letters or 20 CJK
