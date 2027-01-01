@@ -560,9 +560,11 @@ def told(message):
             line = m[1]
         elif m := re.match(r"Intent \(A2UI action from a surface\): (.*)", line):
             action = json.loads(m[1])["action"]
+            context = action.get("context", {}).values()
+            counts = context and all(type(v) in (int, float) for v in context)
             values = " ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in sorted(action.get("context", {}).items()))
             line = f"User taps {action['name']}" + (f" with {values}" if values else "") \
-                + ". Write the screen after this tap, with the changed numbers."
+                + (". Write the screen after this tap, with the changed numbers." if counts else ". Write the next screen.")
         lines.append(line)
     return "\n".join(lines)
 
