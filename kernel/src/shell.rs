@@ -139,6 +139,16 @@ pub fn run(
                 }
                 crate::println!("action: {action}");
                 intent = Some(Intent::Action(action));
+            } else if renderer.toggle(x, y) {
+                draw(&mut renderer, &mut gpu);
+                if let (Some(store), Some(generator)) = (store.as_mut(), generator.as_ref()) {
+                    if let Err(e) = store.save(registry(), &renderer, generator.history()) {
+                        crate::println!("gen: store: could not save: {e}");
+                    }
+                }
+                continue;
+            } else {
+                crate::println!("gen: a tap at {x},{y}, on nothing");
             }
         }
         let Some(intent) = intent else {
@@ -176,11 +186,18 @@ pub fn run(
         };
         draw_banner(&mut renderer, &mut gpu, &banner);
         at_home = false;
+        let ja = generator.japanese()
+            || matches!(&intent, Intent::Text(t) | Intent::Spoken(t) if t.chars().any(|c| ('\u{3040}'..='\u{9fff}').contains(&c)));
         // Show the screen line by line while a model on this device writes
         // it: that takes seconds, and the first line is often the answer.
         let shared = Rc::new(RefCell::new(gpu));
         generator.live = Some(live_view(shared.clone(), banner));
+        // While gen moves a body, the screen shows it, and a touch stops it.
+        let touch = Rc::new(RefCell::new(input));
+        crate::motion_link::watch(Some(movement_view(shared.clone(), touch.clone(), ja)));
         let result = generator.handle(intent, &mut renderer);
+        crate::motion_link::watch(None);
+        input = Rc::into_inner(touch).expect("only the movement view shared it").into_inner();
         generator.live = None;
         gpu = Rc::into_inner(shared).expect("only the live view shared it").into_inner();
         if let Err(e) = result {
@@ -215,6 +232,45 @@ fn live_view(gpu: Rc<RefCell<Gpu>>, banner: String) -> Box<dyn FnMut(&str)> {
         if renderer.apply(&crate::sketch::expand(whole)).is_ok() {
             draw_banner(&mut renderer, &mut gpu.borrow_mut(), &banner);
         }
+    })
+}
+
+/// Shows a body as it moves, and says whether the user wants it to stop:
+/// any touch does, here or over the debug bridge.
+fn movement_view(gpu: Rc<RefCell<Gpu>>, input: Rc<RefCell<Option<Input>>>, ja: bool) -> crate::motion_link::Watch {
+    Box::new(move |parts| {
+        if let Some(parts) = parts {
+            let mut gpu = gpu.borrow_mut();
+            let (width, height) = (gpu.width, gpu.height);
+            let mut canvas = Canvas { pixels: gpu.pixels(), width, height };
+            canvas.fill(0, 0, width, height, 0xf4f4f6);
+            crate::motion::draw(canvas.pixels, width as usize, 60, height as usize - 120, parts);
+            let (title, stop) = if ja {
+                ("gen が体を動かしています", "画面のどこかに触れると止まります")
+            } else {
+                ("gen is moving the body", "Touch anywhere to stop")
+            };
+            let style = |px| Style { px, lang: Lang::DEFAULT };
+            canvas.text(20, 24, title, style(20), 0x1f1f1f, width - 20);
+            canvas.fill(0, height - 90, width, 90, 0xb3261e);
+            canvas.text(20, height - 55, stop, style(18), 0xffffff, width - 20);
+            gpu.present();
+        }
+        crate::debug_bridge::service();
+        let mut stop = input.borrow_mut().as_mut().is_some_and(Input::touched);
+        while let Some(event) = crate::debug_bridge::next_event() {
+            match event {
+                crate::debug_bridge::Event::Tap(..) | crate::debug_bridge::Event::Text(_) => stop = true,
+                crate::debug_bridge::Event::Notification(app, text) => {
+                    crate::signals::post(&app, &text);
+                }
+                crate::debug_bridge::Event::Signal(package, signal) => {
+                    let _ = crate::signals::receive(&package, &signal);
+                }
+                crate::debug_bridge::Event::Speed(..) => {}
+            }
+        }
+        stop
     })
 }
 

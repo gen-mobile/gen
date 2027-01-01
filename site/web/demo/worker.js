@@ -89,6 +89,7 @@ onmessage = async ({ data }) => {
       case "tap": {
         const action = gen.tap(data.x, data.y);
         if (action) intent("action", action);
+        else frame(); // a tap on a CheckBox changes it without the model
         break;
       }
       case "type":

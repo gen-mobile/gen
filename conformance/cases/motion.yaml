@@ -1,0 +1,102 @@
+# Moving a body (kernel/src/motion_link.rs, docs/motion.md), against the stub
+# body (tools/motion_stub.py). Like a sensor, and by a permission of its own,
+# a body is reached only after the user allowed it on gen's own prompt. There
+# is no Lean here, so these cases also show that nothing moves without a proof;
+# tools/motion_check.py shows it moving.
+
+- name: the_body_asks_first
+  description: motion#pose and motion#move are denied until the user allows the motion package; gen's prompt is what asks.
+  body: stub
+  ops:
+    - op: function.call
+      id: "motion#pose"
+      args: {}
+    - op: function.call
+      id: "motion#move"
+      args: {poses: [{rightElbowFlexion: 90}]}
+    - op: permissions.to_ask
+      id: "motion#move"
+    - op: function.call
+      id: "permissions#list"
+      args: {}
+  expect:
+    - error: {$contains: "Denied"}
+    - error: {$contains: "Denied"}
+    - ask: [motion]
+    - result: {apps: [{package: motion, state: ask}]}
+
+- name: pose_and_revocation
+  description: Once allowed, motion#pose says where the joints are and draws the body; revoking the package denies the very next call, from the model or from a Cell.
+  body: stub
+  ops:
+    - op: user.allow
+      package: motion
+    - op: function.call
+      id: "motion#pose"
+      args: {}
+    - op: function.call
+      id: "permissions#revoke"
+      args: {package: motion}
+    - op: function.call
+      id: "motion#pose"
+      args: {}
+    - op: cell.call
+      id: "motion#pose"
+      grants: ["motion#pose"]
+  expect:
+    - allowed: true
+    - result: {joints: {rightElbowFlexion: 0, neckRotation: 0}, photo: {$contains: "gen-photo:"}}
+    - result: {state: denied}
+    - error: {$contains: "Denied"}
+    - error: {$contains: "0xfffffffffffffff9"}
+
+- name: nothing_moves_without_a_proof
+  description: With no proved motion#step, motion#move fails and the body stays as it was, whatever the user allowed.
+  body: stub
+  ops:
+    - op: user.allow
+      package: motion
+    - op: function.call
+      id: "motion#move"
+      args: {poses: [{rightElbowFlexion: 90}]}
+    - op: function.call
+      id: "motion#pose"
+      args: {}
+  expect:
+    - allowed: true
+    - error: {$contains: "no proved Cell"}
+    - result: {joints: {rightElbowFlexion: 0}}
+
+- name: move_rejects_bad_arguments
+  description: Poses must name joints gen moves, with angles in degrees.
+  body: stub
+  ops:
+    - op: user.allow
+      package: motion
+    - op: function.call
+      id: "motion#move"
+      args: {poses: []}
+    - op: function.call
+      id: "motion#move"
+      args: {poses: [{tail: 90}]}
+    - op: function.call
+      id: "motion#move"
+      args: {poses: [{rightElbowFlexion: "up"}]}
+    - op: function.call
+      id: "motion#move"
+      args: {poses: [{rightElbowFlexion: 90}], seconds: 3600}
+  expect:
+    - allowed: true
+    - error: {$contains: "InvalidArgument"}
+    - error: {$contains: "InvalidArgument"}
+    - error: {$contains: "InvalidArgument"}
+    - error: {$contains: "InvalidArgument"}
+
+- name: no_body_no_functions
+  description: A device with no body on its link has no motion Functions at all.
+  ops:
+    - op: function.call
+      id: "motion#move"
+      args: {poses: [{rightElbowFlexion: 90}]}
+  expect:
+    - error: {$contains: "NotFound"}

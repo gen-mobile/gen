@@ -40,6 +40,19 @@ impl Input {
         Virtio::init(width, height).map(Input::Virtio)
     }
 
+    /// Has the screen been touched since the last look? Says so when the
+    /// finger comes down where the driver can tell, and forgets the tap.
+    pub fn touched(&mut self) -> bool {
+        match self {
+            Input::Virtio(v) => {
+                let tap = v.poll().is_some();
+                core::mem::take(&mut v.pressed) || tap
+            }
+            #[cfg(feature = "board-pixel8")]
+            Input::Goodix { .. } => self.poll().is_some(),
+        }
+    }
+
     pub fn poll(&mut self) -> Option<(u32, u32)> {
         match self {
             Input::Virtio(v) => v.poll(),
@@ -67,6 +80,8 @@ pub struct Virtio {
     height: u32,
     x: u32,
     y: u32,
+    /// The button went down since `touched` last looked.
+    pressed: bool,
     released: bool,
 }
 
@@ -81,7 +96,7 @@ impl Virtio {
         // SAFETY: non-zero size; the pool lives as long as the device.
         let pool = unsafe { alloc_zeroed(layout) };
         events.post_receive_buffers(&device, pool, EVENT_SIZE, BUFFERS);
-        Some(Virtio { device, events, pool, width, height, x: 0, y: 0, released: false })
+        Some(Virtio { device, events, pool, width, height, x: 0, y: 0, pressed: false, released: false })
     }
 
     /// Drain pending events. Returns a tap position when a press ends.
@@ -101,6 +116,7 @@ impl Virtio {
                 (EV_ABS, ABS_X) => self.x = value.min(ABS_MAX) * (self.width - 1) / ABS_MAX,
                 (EV_ABS, ABS_Y) => self.y = value.min(ABS_MAX) * (self.height - 1) / ABS_MAX,
                 (EV_KEY, BTN_LEFT | BTN_TOUCH) if value == 0 => self.released = true,
+                (EV_KEY, BTN_LEFT | BTN_TOUCH) => self.pressed = true,
                 (EV_SYN, _) if self.released => {
                     self.released = false;
                     tap = Some((self.x, self.y));

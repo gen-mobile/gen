@@ -54,6 +54,9 @@ mod gfx;
 mod isolation;
 #[path = "../../../kernel/src/model_api.rs"]
 mod model_api;
+#[path = "../../../kernel/src/motion.rs"]
+#[allow(dead_code)] // no body to move in a browser
+mod motion;
 #[path = "../../../kernel/src/permission.rs"]
 mod permission;
 #[path = "../../../kernel/src/photo.rs"]
@@ -235,7 +238,16 @@ pub extern "C" fn gen_tap(x: u32, y: u32) -> u32 {
             web::set_output(action);
             1
         }
-        None => 0,
+        None => {
+            let d = device();
+            if d.renderer.toggle(x, y) {
+                if let Err(e) = d.store.save(registry(), &d.renderer, d.generator.history()) {
+                    println!("gen: store: could not save: {e}");
+                }
+                draw(false);
+            }
+            0
+        }
     }
 }
 
