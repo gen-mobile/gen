@@ -41,6 +41,10 @@ class Stub:
                 self.angles[name] = angle
         return self.angles, self.parts()
 
+    def points(self):
+        """Millimetres forward, left and up from the floor between the feet."""
+        return {"nose": [120, 0, 1590]}
+
     def parts(self):
         x, y, parts = 700, 700, [[800, 700, 800, 1200, 120, 60], [800, 480, 800, 500, 90, 80]]
         turn = math.radians(self.angles["rightShoulderAbduction"] / 10)
@@ -63,7 +67,7 @@ def reply_to(request, body):
             angles, parts = body.drive(int(request["ms"]), request["joints"])
         except (KeyError, TypeError, ValueError) as e:
             return {**base, "type": "error", "error": str(e)}
-        return {**base, "type": "body", "angles": angles, "parts": parts}
+        return {**base, "type": "body", "angles": angles, "parts": parts, "points": body.points()}
     return {**base, "type": "error", "error": f"unknown request type {kind!r}"}
 
 

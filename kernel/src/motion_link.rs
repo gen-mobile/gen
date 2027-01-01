@@ -7,7 +7,8 @@
 //!   gen:  {"type": "hello", "protocol": "gen-motion/1"}
 //!   body: {"type": "hello", "protocol": "gen-motion/1", "source": name}
 //!   gen:  {"type": "drive", "ms": n, "joints": {name: [angle, force], ...}}
-//!   body: {"type": "body", "angles": {name: angle, ...}, "parts": [...]}
+//!   body: {"type": "body", "angles": {name: angle, ...}, "parts": [...],
+//!          "points"?: {name: [forward, left, up], ...}}
 //!   body: {"type": "error", "error": text}
 //!
 //! A `drive` says where the joints should be after `ms` milliseconds and the
@@ -83,9 +84,12 @@ pub fn init(registry: &mut Registry) {
 }
 
 /// The body as it last answered.
+#[derive(Clone)]
 struct Seen {
     angles: Angles,
     parts: Vec<Part>,
+    /// Where its hands, face and so on are, in centimetres, for the model.
+    points: Value,
 }
 
 fn hello(link: &mut HostLink) -> Result<(), Error> {
@@ -109,6 +113,7 @@ fn drive(link: &mut HostLink, ms: u64, commands: &[Command]) -> Result<Seen, Err
     Ok(Seen {
         angles: angles.iter().filter_map(|(name, a)| Some((name.clone(), a.as_i64()?))).collect(),
         parts: motion::parts(&reply["parts"]),
+        points: motion::points(&reply["points"]),
     })
 }
 
@@ -135,7 +140,7 @@ fn pose(args: &str) -> Result<String, Error> {
         .filter(|(name, _)| motion::limits(name).is_some())
         .map(|(name, a)| (name.clone(), json!(motion::degrees(*a))))
         .collect();
-    Ok(json!({ "joints": joints, "photo": picture(&seen.parts)? }).to_string())
+    Ok(json!({ "joints": joints, "where": seen.points, "photo": picture(&seen.parts)? }).to_string())
 }
 
 /// How a movement ended, other than by arriving.
@@ -168,10 +173,11 @@ impl Pace {
     }
 }
 
-fn go(link: &mut HostLink, plan: &Plan, movement: &mut Movement, seen: &mut Seen, taken: &mut usize) -> Result<Option<Stopped>, Error> {
+fn go(link: &mut HostLink, plan: &Plan, movement: &mut Movement, seen: &mut Seen, taken: &mut usize, furthest: &mut Seen) -> Result<Option<Stopped>, Error> {
     let cell = |args: &str| registry().call(STEP, args).map_err(|e| format!("{e:?}"));
     let mut pace = Pace { start: ticks(), steps: 0 };
     show(Some(&seen.parts));
+    let (stood, mut way) = (seen.angles.clone(), 0);
     for (i, pose) in plan.poses.iter().enumerate() {
         movement.head_for(pose, plan.least_steps, &seen.angles).map_err(unavailable)?;
         let last = i + 1 == plan.poses.len();
@@ -203,6 +209,10 @@ fn go(link: &mut HostLink, plan: &Plan, movement: &mut Movement, seen: &mut Seen
             }
         }
         *taken += 1;
+        let this = motion::apart(&stood, &seen.angles);
+        if this >= way {
+            (way, *furthest) = (this, seen.clone());
+        }
     }
     Ok(None)
 }
@@ -218,16 +228,22 @@ fn move_body(args: &str) -> Result<String, Error> {
     let mut seen = drive(&mut link, 0, &[])?;
     let mut movement = Movement::default();
     let mut taken = 0;
-    let ended = go(&mut link, &plan, &mut movement, &mut seen, &mut taken);
+    // The pose to show: a movement often ends where it began.
+    let mut furthest = seen.clone();
+    let ended = go(&mut link, &plan, &mut movement, &mut seen, &mut taken, &mut furthest);
     // However it ended, gen lets go of every joint before anything else.
     let after = drive(&mut link, 0, &[]);
     let stopped = ended?;
     after?;
+    if stopped.is_some() {
+        furthest = seen.clone();
+    }
     let mut result = json!({
         "finished": stopped.is_none(),
         "poses": taken,
         "joints": movement.pose(&seen.angles),
-        "photo": picture(&seen.parts)?,
+        "where": furthest.points,
+        "photo": picture(&furthest.parts)?,
     });
     match stopped {
         None => crate::println!("gen: motion: took {taken} pose(s): {}", result["joints"]),
@@ -259,6 +275,7 @@ fn register(registry: &mut Registry) {
         "pose",
         String::from(
             "How the user's body stands now. Takes no arguments. Result: {\"joints\": {joint: degrees}, \
+             \"where\": {part of the body: [forward, left, up]} in cm from the floor between the feet, \
              \"photo\": string (a gen-photo: URL of a drawing of the body, for an A2UI Image)}.",
         ),
         vec![],
@@ -269,9 +286,13 @@ fn register(registry: &mut Registry) {
         format!(
             "Move the user's body, only as they asked. It takes the poses one after the other, holds the last for a moment \
              and is then let go. {}. Angles past a joint's range stop at its end. Repeat poses to wave or nod. \
+             A joint you do not name is loose: name backFlexion and neckFlexion (0 is upright) when the arms are raised, or the body leans. \
+             To reach something, such as the face, look at where the body is first (motion#pose), and at \"where\" in the result: \
+             if it missed, move again with better angles, at most three times. \
              Result: {{\"finished\": boolean, \"stopped\"?: string (why it ended early; do not try again by yourself), \
              \"poses\": int (how many were taken), \"joints\": {{joint: degrees}}, \
-             \"photo\": string (a gen-photo: URL of a drawing of the last pose, for an A2UI Image)}}.",
+             \"where\": as in motion#pose, \"photo\": string (a gen-photo: URL of a drawing, for an A2UI Image)}}, \
+             these two of the pose furthest from where it began, or of where it stopped.",
             motion::describe()
         ),
         vec![

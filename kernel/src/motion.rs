@@ -105,6 +105,11 @@ fn angle(angles: &Angles, name: &str) -> Option<i64> {
     angles.iter().find(|(n, _)| n == name).map(|(_, a)| *a)
 }
 
+/// How far apart two poses are: the angles between them, summed.
+pub fn apart(a: &Angles, b: &Angles) -> i64 {
+    a.iter().filter_map(|(name, x)| Some((angle(b, name)? - x).abs())).sum()
+}
+
 /// What the model asked for: poses to take one after the other, each some
 /// joints and their angles in tenths of a degree, and the least time for
 /// each in steps.
@@ -260,7 +265,7 @@ fn ceil_div(a: i64, b: i64) -> i64 {
     (a + b - 1) / b
 }
 
-/// Tenths of a degree as whole degrees.
+/// Tenths (of a degree, or of a centimetre) as wholes.
 pub fn degrees(tenths: i64) -> i64 {
     (tenths + 5).div_euclid(10)
 }
@@ -276,6 +281,25 @@ pub fn words(args: &Value) -> String {
         })
         .collect();
     poses.join(" → ")
+}
+
+/// Where parts of the body are: `{name: [forward, left, up]}` in
+/// millimetres, as the body says, to centimetres for the model. Empty if it
+/// does not say.
+pub fn points(value: &Value) -> Value {
+    let read = |p: &Value| {
+        let cm = |i: usize| p[i].as_i64().filter(|n| n.abs() <= 10_000).map(degrees);
+        Some(json!([cm(0)?, cm(1)?, cm(2)?]))
+    };
+    let named = |name: &str| !name.is_empty() && name.len() <= 24 && name.bytes().all(|b| b.is_ascii_alphabetic());
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| named(name))
+        .take(MAX_PARTS)
+        .filter_map(|(name, p)| Some((name.clone(), read(p)?)))
+        .collect()
 }
 
 // ------------------------------------------------------------ the picture

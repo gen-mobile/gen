@@ -11,6 +11,8 @@ gen may ask a joint to go, and how it stops.
 
 ![gen asks; the body waves; gen has let go](images/motion.png)
 
+[The wave as a moving picture](https://github.com/gen-mobile/gen-motion/blob/main/docs/images/wave.gif)
+
 ## Trying it
 
 ```sh
@@ -44,8 +46,9 @@ A wave is four poses:
 There are 26 joints: neck and back (2 each), and on each side shoulder (3),
 elbow, forearm, wrist, hand, hip (2), knee and ankle. Joints of one pose
 arrive together. The result says whether the movement finished or why it
-stopped, where the joints are, and the URL of a drawing of the last pose
-(`gen-photo:`, as for the camera).
+stopped, where the joints ended, and, for the pose furthest from where it
+began, where the hands, face and so on were (`where`, in cm) and the URL of a
+drawing (`gen-photo:`, as for the camera).
 
 ## Rules
 
@@ -105,7 +108,8 @@ gen:  {"type": "hello", "protocol": "gen-motion/1"}
 body: {"type": "hello", "protocol": "gen-motion/1", "source": "name"}
 gen:  {"type": "drive", "ms": 50, "joints": {"rightElbowFlexion": [450, 150]}}
 body: {"type": "body", "angles": {"rightElbowFlexion": 431, ...},
-       "parts": [[x1, y1, x2, y2, radius, light], ...]}
+       "parts": [[x1, y1, x2, y2, radius, light], ...],
+       "points": {"nose": [208, 0, 1587], "rightFingertips": [25, -201, 690], ...}}
 body: {"type": "error", "error": "text"}
 ```
 
@@ -113,7 +117,10 @@ Angles are tenths of a degree, forces tenths of a newton metre. `drive` says
 where joints should be `ms` from now; joints it leaves out are let go, and
 `ms` 0 with no joints lets go of all and asks where they are. `parts` is the
 body as seen, in a picture of 1600 x 2000 units: thick lines, the farthest
-first, `light` 0 to 100. gen draws them itself.
+first, `light` 0 to 100. gen draws them itself. `points` (optional) is where
+parts of the body are, in millimetres forward, left and up from the floor
+between the feet; the model gets them in centimetres, so that it can see
+whether a hand got where it should.
 
 The simulated body is in
 [gen-motion](https://github.com/gen-mobile/gen-motion): 1.7 m and 70 kg, in

@@ -45,7 +45,7 @@
       grants: ["motion#pose"]
   expect:
     - allowed: true
-    - result: {joints: {rightElbowFlexion: 0, neckRotation: 0}, photo: {$contains: "gen-photo:"}}
+    - result: {joints: {rightElbowFlexion: 0, neckRotation: 0}, where: {nose: [12, 0, 159]}, photo: {$contains: "gen-photo:"}}
     - result: {state: denied}
     - error: {$contains: "Denied"}
     - error: {$contains: "0xfffffffffffffff9"}

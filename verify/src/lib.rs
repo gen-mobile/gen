@@ -2290,6 +2290,13 @@ mod motion_tests {
     }
 
     #[test]
+    fn where_it_is() {
+        let said = json!({"nose": [121, -4, 1587], "say \"hi\"": [1, 2, 3], "far": [0, 0, 99999], "half": [1, 2]});
+        assert_eq!(points(&said), json!({"nose": [12, 0, 159]}));
+        assert_eq!(points(&Value::Null), json!({}));
+    }
+
+    #[test]
     fn drawing_stays_inside() {
         let parts = parts(&json!([[-9000, -9000, 9000, 9000, 400, 100], [800, 1000, 800, 1000, 50, 50], [0, 0, 1], "x"]));
         assert_eq!(parts.len(), 2);
