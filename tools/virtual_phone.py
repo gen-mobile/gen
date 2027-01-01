@@ -34,11 +34,15 @@ import qemu
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def microphone(sound):
-    """gen-mic's `mac` is the Mac's first input, which may be an app's virtual
-    device: name the one the user chose instead, and say which it is."""
+def microphone(sound, source):
+    """Say which of the Mac's inputs gen listens to. An older gen-mic's `mac`
+    is the first one, which may be an app's virtual device, and not the one
+    the user chose: then name that one."""
     if not re.fullmatch(r"mac(:\d+)?", sound):
         return sound
+    newer = subprocess.run([sys.executable, source, "--inputs"], capture_output=True, text=True)
+    if newer.returncode == 0:
+        return chosen_input(dict(re.findall(r"mac:(\d+) (.+)", newer.stdout)), sound[4:] or "0")
     try:
         listed = subprocess.run(["ffmpeg", "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
                                 capture_output=True, text=True).stderr.partition("audio devices:")[2]
@@ -49,6 +53,10 @@ def microphone(sound):
         return sound
     inputs = dict(re.findall(r"\] \[(\d+)\] (.+)", listed))
     number = sound[4:] or next((n for n, name in inputs.items() if name in chosen), "0")
+    return chosen_input(inputs, number)
+
+
+def chosen_input(inputs, number):
     others = ", ".join(f"mac:{n} is {name}" for n, name in inputs.items() if n != number)
     print(f"phone: microphone: {inputs.get(number, 'input ' + number)}" + (f" (--sound: {others})" if others else ""))
     print("phone: if no sound arrives, allow this terminal in System Settings > Privacy & Security > Microphone "
@@ -105,7 +113,7 @@ def main():
                 print(f"phone: no {name}: {path} is not there", flush=True)
                 continue
             if name == "mic":
-                source = microphone(source)
+                source = microphone(source, path)
             sock = os.path.join(sockets, name)
             options = ["--real-time"] if name == "mic" and source.startswith("wav:") else []
             helper = subprocess.Popen([sys.executable, path, "--listen", sock, *options, source],
