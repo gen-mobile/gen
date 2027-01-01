@@ -32,6 +32,8 @@ mod a2ui_process;
 mod a2ui_schema;
 #[path = "../../../kernel/src/anticipate.rs"]
 mod anticipate;
+#[path = "../../../kernel/src/calendar.rs"]
+mod calendar;
 #[path = "../../../kernel/src/contract.rs"]
 mod contract;
 #[path = "../../../kernel/src/device_functions.rs"]
@@ -48,6 +50,8 @@ mod font {
 mod gfx;
 #[path = "../../../kernel/src/isolation.rs"]
 mod isolation;
+#[path = "../../../kernel/src/model_api.rs"]
+mod model_api;
 #[path = "../../../kernel/src/permission.rs"]
 mod permission;
 #[path = "../../../kernel/src/photo.rs"]
@@ -56,6 +60,8 @@ mod photo;
 mod registry;
 #[path = "../../../kernel/src/signals.rs"]
 mod signals;
+#[path = "../../../kernel/src/sketch.rs"]
+mod sketch;
 #[path = "../../../kernel/src/store.rs"]
 mod store;
 
@@ -121,7 +127,12 @@ pub mod https {
 pub mod rtc {
     use alloc::string::String;
     pub fn iso8601() -> String {
-        crate::web::iso8601()
+        crate::calendar::utc(crate::web::unix_secs())
+    }
+    /// The browser knows the time and the zone it is in.
+    pub fn local() -> (String, String, bool) {
+        let (time, zone) = crate::calendar::local(crate::web::unix_secs(), crate::web::utc_offset());
+        (time, zone, true)
     }
 }
 

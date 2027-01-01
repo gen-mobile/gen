@@ -34,6 +34,10 @@ for (const [x, y] of [[180, 204], [180, 136], [180, 136]]) {
 }
 let s = gen.inspect();
 if (JSON.stringify(s.surface).indexOf('"count":2') < 0) fail("counter is not 2: " + JSON.stringify(s.surface.createSurface.dataModel));
+gen.intent("text", "What time is it?");
+const offset = -new Date().getTimezoneOffset();
+const day = new Date(Date.now() + offset * 60000).toISOString().slice(0, 10);
+if (!JSON.stringify(gen.inspect().history).includes(day)) fail("clock#now does not know today");
 gen.intent("text", "roll a die");
 if (!log.some((l) => l.includes("Cell attempt 1 for dice#roll failed: test run faulted: exception class 0x24") && l.includes("address 0x40080000"))) fail("first dice Cell did not fault like the kernel");
 if (!log.some((l) => l.startsWith("gen: Cell for dice#roll passed its test run: {\"value\":"))) fail("dice Cell did not pass");

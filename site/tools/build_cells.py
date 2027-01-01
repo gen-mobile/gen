@@ -26,8 +26,9 @@ def builtin_cells():
     # Named `const` operands of the global_asm!, with the QEMU virt board's
     # values (the board the demo shows): RAM at 0x4000_0000, the kernel image
     # 0x8_0000 above it, a 2 MiB user window.
-    consts = {"kernel_hi": (0x4000_0000 + 0x8_0000) >> 16, "window_hi": (2 << 20) >> 16}
-    body = re.sub(r"\{(\w+)\}", lambda m: hex(consts[m.group(1)]) if m.group(1) in consts else m.group(0), body)
+    kernel = 0x4000_0000 + 0x8_0000
+    consts = {"kernel_16": kernel >> 16 & 0xffff, "kernel_32": kernel >> 32, "window_hi": (2 << 20) >> 16}
+    body = re.sub(r"#\{(\w+)\}", lambda m: f"#{consts[m.group(1)]:#x}", body)
     cells = {}
     for name in ("hello", "snoop", "clock"):
         m = re.search(rf"cell_{name}_start:\n(.*?)cell_{name}_end:", body, re.S)

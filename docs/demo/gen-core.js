@@ -38,6 +38,7 @@ export async function loadGen(wasmBytes, { complete, assemble, onLog, onEvent, o
       js_event: (p, n) => onEvent(JSON.parse(str(p, n))),
       js_uptime_ms: () => Date.now() - bootAt,
       js_unix_secs: () => Date.now() / 1000,
+      js_utc_offset: () => -new Date().getTimezoneOffset(),
       js_complete: (sp, sn, mp, mn) => {
         const system = str(sp, sn);
         const messages = JSON.parse(str(mp, mn));

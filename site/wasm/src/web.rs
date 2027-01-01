@@ -10,6 +10,7 @@ unsafe extern "C" {
     fn js_event(ptr: *const u8, len: usize);
     fn js_uptime_ms() -> f64;
     fn js_unix_secs() -> f64;
+    fn js_utc_offset() -> f64;
     /// Returns (ptr << 32 | len) of a buffer from `gen_alloc` holding the
     /// reply; a reply starting with "\0" is an error message.
     fn js_complete(system: *const u8, system_len: usize, messages: *const u8, messages_len: usize) -> u64;
@@ -90,18 +91,12 @@ pub extern "C" fn gen_output_len() -> usize {
     unsafe { OUTPUT.len() }
 }
 
-/// Same format as `kernel/src/rtc.rs`, from the browser's clock.
-pub fn iso8601() -> String {
-    let secs = unsafe { js_unix_secs() } as u64;
-    let (days, rem) = (secs / 86_400, secs % 86_400);
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
-    alloc::format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem / 60 % 60, rem % 60)
+/// The browser's clock, in seconds since the Unix epoch.
+pub fn unix_secs() -> u64 {
+    unsafe { js_unix_secs() as u64 }
+}
+
+/// Minutes from UTC where the browser is.
+pub fn utc_offset() -> i64 {
+    unsafe { js_utc_offset() as i64 }
 }
