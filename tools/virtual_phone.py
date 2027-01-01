@@ -15,15 +15,22 @@ The model (docs/llm.md; with its ears for speech, docs/voice.md) is copied
 into tmp/phone/ once, next to the disk. The microphone and the camera come
 from checkouts of gen-mic and gen-camera beside this one or in
 ~/gen-pixel8/, or from --gen-mic and --gen-camera.
+
+--android also boots an Android guest (docs/hypervisor.md), whose apps'
+AppFunctions gen can then call. Its disk is unpacked into tmp/phone/ once, and
+Android starts from that every time: it is not shut down with the window, and
+after that it no longer finds its apps' functions. What apps save is gone too.
 """
 
 import argparse
+import glob
 import json
 import os
 import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -38,11 +45,12 @@ def microphone(sound, source):
     """Say which of the Mac's inputs gen listens to. An older gen-mic's `mac`
     is the first one, which may be an app's virtual device, and not the one
     the user chose: then name that one."""
-    if not re.fullmatch(r"mac(:\d+)?", sound):
+    if sound.partition(":")[0] != "mac":
         return sound
     newer = subprocess.run([sys.executable, source, "--inputs"], capture_output=True, text=True)
     if newer.returncode == 0:
-        return chosen_input(dict(re.findall(r"mac:(\d+) (.+)", newer.stdout)), sound[4:] or "0")
+        inputs = dict(re.findall(r"mac:(\d+) (.+)", newer.stdout))
+        return chosen_input(inputs, sound[4:] or "0")
     try:
         listed = subprocess.run(["ffmpeg", "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
                                 capture_output=True, text=True).stderr.partition("audio devices:")[2]
@@ -57,6 +65,13 @@ def microphone(sound, source):
 
 
 def chosen_input(inputs, number):
+    """`number` may also be part of a name, which stays right when the
+    numbers change: gen-mic lists the input chosen in System Settings first."""
+    if not number.isdigit():
+        found = [n for n, name in inputs.items() if number.lower() in name.lower()]
+        if len(found) != 1:
+            sys.exit(f"phone: --sound mac:{number} fits {len(found)} inputs: " + ", ".join(inputs.values()))
+        number = found[0]
     others = ", ".join(f"mac:{n} is {name}" for n, name in inputs.items() if n != number)
     print(f"phone: microphone: {inputs.get(number, 'input ' + number)}" + (f" (--sound: {others})" if others else ""))
     print("phone: if no sound arrives, allow this terminal in System Settings > Privacy & Security > Microphone "
@@ -70,6 +85,50 @@ def checkout(name):
     return next(filter(os.path.isdir, places), places[0])
 
 
+def unpack(image, out):
+    """Write the Android sparse image `image` (what fastboot takes) out as the
+    disk it stands for; what it leaves out stays a hole."""
+    with open(image, "rb") as f, open(out, "wb") as disk:
+        magic, _, _, header, chunk_header, block, blocks, chunks, _ = struct.unpack("<IHHHHIIII", f.read(28))
+        if magic != 0xed26ff3a:
+            sys.exit(f"phone: {image} is not an Android sparse image")
+        f.seek(header)
+        for _ in range(chunks):
+            kind, _, count, total = struct.unpack("<HHII", f.read(12))
+            f.seek(chunk_header - 12, 1)
+            left = total - chunk_header
+            if kind == 0xcac1:
+                while left:
+                    data = f.read(min(left, 16 << 20))
+                    if not data:
+                        sys.exit(f"phone: {image} ends too early")
+                    disk.write(data)
+                    left -= len(data)
+            elif kind == 0xcac2 and (fill := f.read(4)) != bytes(4):
+                for _ in range(count):
+                    disk.write(fill * (block // 4))
+            elif kind in (0xcac2, 0xcac3):
+                disk.seek(count * block, 1)
+            else:
+                f.seek(left, 1)  # a checksum
+        disk.truncate(blocks * block)
+
+
+def android(directory, state):
+    """qemu.py's options for the Android guest whose bundle and disk image are
+    in `directory`; the disk it starts from is made in `state` the first time."""
+    bundle = os.path.join(directory, "cf.bundle")
+    disk = os.path.join(state, "android.disk")
+    images = sorted(glob.glob(os.path.join(directory, "*.simg")), key=os.path.getmtime)
+    if not os.path.exists(bundle) or not (images or os.path.exists(disk)):
+        sys.exit(f"phone: no Android guest in {directory}: it needs cf.bundle and a .simg (docs/hypervisor.md)")
+    if not os.path.exists(disk):
+        print(f"phone: unpacking Android's disk from {images[-1]}", flush=True)
+        unpack(images[-1], disk + ".new")
+        os.replace(disk + ".new", disk)
+    return ["--guest", bundle, "--guest-disk", disk, "--guest-disk-fresh"]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                                  allow_abbrev=False)
@@ -77,8 +136,10 @@ def main():
     ap.add_argument("--state", default=os.path.join(ROOT, "tmp", "phone"), help="where its disks are kept")
     ap.add_argument("--gen-mic", default=checkout("gen-mic"), metavar="DIR")
     ap.add_argument("--gen-camera", default=checkout("gen-camera"), metavar="DIR")
-    ap.add_argument("--sound", default="mac", help="what gen hears: mac (the input chosen in System Settings), mac:N, or wav:PATH")
+    ap.add_argument("--sound", default="mac", help="what gen hears: mac (the input chosen in System Settings), mac:N, mac:NAME (part of its name), or wav:PATH")
     ap.add_argument("--picture", default="mac", help="what gen sees: mac, mac:N, image:PATH or testcard")
+    ap.add_argument("--android", nargs="?", const=os.path.expanduser("~/gen-pixel8/cf"), metavar="DIR",
+                    help="boot an Android guest too, from cf.bundle and the newest .simg in DIR (default ~/gen-pixel8/cf)")
     args, more = ap.parse_known_args()
 
     # However this ends, `finally` below runs.
@@ -100,6 +161,9 @@ def main():
         command += ["--model-disk", model]
     else:
         print("phone: no model: give --install-model once (docs/llm.md)", flush=True)
+
+    if args.android:
+        command += android(args.android, args.state)
 
     helpers = []
     sockets = tempfile.mkdtemp()
