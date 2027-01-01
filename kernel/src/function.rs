@@ -7,9 +7,11 @@
 //! The registry is the index of every Function the system has. A Cell may
 //! call a Function only if its grant list (its catalog) names it.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::formula::{Formula, Given, Refused};
 use crate::permission::{self, Kind, Policy, Verdict};
 
 /// Schema vocabulary for parameters and results. Not every type is used by
@@ -93,6 +95,10 @@ pub enum Implementation {
         /// for a spec kept with the system.
         spec: String,
     },
+    /// Written by a small model as a few lines of Python, which gen made
+    /// into a program of the same language as a proved Cell's
+    /// (kernel/src/formula.rs).
+    Formula(Box<Formula>),
     /// An AppFunction of an existing app, run by an external provider
     /// outside gen (docs/providers.md). Nothing of it lives in gen.
     External {
@@ -111,6 +117,15 @@ pub fn proved_args(params: &[String], args: &str) -> Result<Vec<i64>, Error> {
         .map(|p| value.get(p).and_then(serde_json::Value::as_i64))
         .collect::<Option<Vec<i64>>>()
         .ok_or(Error::InvalidArgument("every parameter must be a 64-bit integer"))
+}
+
+/// Run a formula's Cell on `args`: what the caller gets, and what went in
+/// and came out as the Cell saw it.
+pub fn calculate(formula: &Formula, args: &str) -> Result<(String, Vec<i64>, String), Refused> {
+    let mut random = || crate::entropy::u64().unwrap_or_else(|_| crate::timer::ticks().wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let raw_args = formula.encode(args, &mut Given { random: &mut random, today: crate::rtc::today() })?;
+    let raw = crate::cell::run_proved(&formula.code, &raw_args).map_err(|e| Refused::Argument(alloc::format!("the Cell failed: {e}")))?;
+    Ok((formula.decode(&raw, args)?, raw_args, raw))
 }
 
 pub struct Function {
@@ -136,6 +151,7 @@ impl Function {
         let params: Vec<String> = match &self.implementation {
             Implementation::Cell { .. } => return String::new(),
             Implementation::ProvedCell { params, .. } => params.iter().map(|p| alloc::format!("{p}: int")).collect(),
+            Implementation::Formula(f) => return f.signature(),
             Implementation::Device(_) | Implementation::External { .. } => {
                 self.params.iter().map(Param::describe).collect()
             }
@@ -178,7 +194,7 @@ impl Registry {
         let mut cells: Vec<(u64, String)> = self
             .functions
             .iter()
-            .filter(|f| matches!(f.implementation, Implementation::Cell { .. } | Implementation::ProvedCell { .. }))
+            .filter(|f| matches!(f.implementation, Implementation::Cell { .. } | Implementation::ProvedCell { .. } | Implementation::Formula(_)))
             .map(|f| (f.last_used, f.id.clone()))
             .collect();
         if cells.len() <= keep {
@@ -220,7 +236,7 @@ impl Registry {
                 let package = package_of(&function.id);
                 (String::from(package), permission::device_kind(package))
             }
-            Implementation::Cell { .. } | Implementation::ProvedCell { .. } => {
+            Implementation::Cell { .. } | Implementation::ProvedCell { .. } | Implementation::Formula(_) => {
                 (String::from(package_of(&function.id)), Kind::Generated)
             }
         }
@@ -295,6 +311,30 @@ impl Registry {
                 crate::cell::run_proved(code, &args).map_err(|e| Error::Cell(alloc::format!("{e}")))
             }
             Implementation::External { package } => crate::provider::call(package, id, args),
+            Implementation::Formula(formula) => {
+                let mut fitted = None;
+                let result = match calculate(formula, args) {
+                    // Made for whole numbers, say, and now 4.5: gen makes
+                    // the Cell again from the same formula.
+                    Err(Refused::OtherShape) => formula.fitted(args).map_err(Refused::Argument).and_then(|f| {
+                        let result = calculate(&f, args);
+                        fitted = Some(f);
+                        result
+                    }),
+                    result => result,
+                };
+                if let (Some(new), Ok(_)) = (fitted, &result)
+                    && let Some(f) = self.functions.iter_mut().find(|f| f.id == id)
+                {
+                    crate::println!("gen: made {id} again for arguments of another kind ({} bytes of code)", new.code.len());
+                    f.implementation = Implementation::Formula(Box::new(new));
+                }
+                result.map(|(result, _, _)| result).map_err(|e| match e {
+                    Refused::Argument(why) => Error::Cell(why),
+                    Refused::OtherShape => Error::InvalidArgument("the arguments are of another kind"),
+                    Refused::Answer(why) => Error::Cell(String::from(why)),
+                })
+            }
         }
     }
 }

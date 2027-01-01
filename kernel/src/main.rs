@@ -26,6 +26,7 @@ mod motion;
 mod motion_link;
 mod board;
 mod cell;
+mod cell_program;
 mod cells_builtin;
 #[cfg(feature = "conformance")]
 mod conformance;
@@ -41,6 +42,7 @@ mod fdt_read;
 mod font;
 mod font8x8;
 mod framebuffer;
+mod formula;
 mod function;
 mod generator;
 mod gfx;

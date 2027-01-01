@@ -40,6 +40,8 @@ pub struct Cost {
 const WRITE_DOWN: &str = "Transcribe the following speech segment in its original language. Follow these specific instructions for formatting the output:\n* Only output the transcription, with no newlines.\n* When transcribing numbers, write the digits, i.e. write 1.7 and not one point seven, and write 3 instead of three.";
 /// Tokens in the cache kept for listening: 30 s of speech are 750.
 const LISTEN_CONTEXT: usize = 1024;
+/// Tokens in the cache for what is asked aside (`Session::aside`).
+pub const ASIDE_CONTEXT: usize = 2048;
 /// The most seconds of speech in one go, as the model was trained.
 pub const LONGEST: usize = 30;
 const MAX_WORDS: usize = 160;
@@ -64,6 +66,8 @@ pub struct Session<'a> {
     pub tokenizer: Tokenizer<'a>,
     state: State<'a>,
     cached: Vec<u32>,
+    /// A second cache and its tokens, made when first needed.
+    other: Option<(State<'a>, Vec<u32>)>,
     cpu: Cpu,
     begin: u32,
     turn: u32,
@@ -95,6 +99,7 @@ impl<'a> Session<'a> {
             tokenizer,
             state,
             cached: Vec::new(),
+            other: None,
             cpu,
         })
     }
@@ -188,7 +193,7 @@ impl<'a> Session<'a> {
             if !each(whole) {
                 break Stop::Asked;
             }
-            if cost.written >= limit || self.state.len >= self.model.context {
+            if cost.written >= limit || self.state.len >= self.state.context {
                 break Stop::Limit;
             }
             self.model.forward(pool, self.cpu, &mut self.state, &[next], true)?;
@@ -288,6 +293,20 @@ impl<'a> Session<'a> {
             tokens = alloc::vec![next];
         }
         Ok(String::from(String::from_utf8_lossy(&bytes).trim()))
+    }
+
+    /// Do `work` with the second cache, of `ASIDE_CONTEXT` tokens. Other
+    /// instructions than the conversation's are read into it once, and the
+    /// conversation stays in its own.
+    pub fn aside<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        let (state, cached) = match self.other.take() {
+            Some(other) => other,
+            None => (self.model.state(&mut self.arena, ASIDE_CONTEXT)?, Vec::new()),
+        };
+        let main = (core::mem::replace(&mut self.state, state), core::mem::replace(&mut self.cached, cached));
+        let result = work(self);
+        self.other = Some((core::mem::replace(&mut self.state, main.0), core::mem::replace(&mut self.cached, main.1)));
+        result
     }
 
     /// What the model expects next, for comparing with other runtimes.

@@ -156,7 +156,9 @@ DYN_MODULE, DYN_NAMESPACE = "GenDynSpec", "Gen.Dyn.Spec"
 IDENT = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 LEAN_KEYWORDS = {"at", "by", "do", "end", "fun", "have", "if", "in", "let", "match", "open", "show",
                  "then", "else", "with", "from", "where", "def", "theorem", "out", "pre", "post", "spec", "p"}
-EXAMPLE_TACTIC = "first | decide | (simp [{names}]) | (simp [{names}] <;> omega) | (simp [{names}] <;> decide)"
+# A list of numbers is 17 parameters to a formula's Cell (kernel/src/formula.rs).
+MAX_PARAMS = 64
+EXAMPLE_TACTIC = "first | decide | exact ⟨trivial, rfl⟩ | (simp [{names}]) | (simp [{names}] <;> omega) | (simp [{names}] <;> decide)"
 
 
 def lean_value(result, what):
@@ -178,9 +180,9 @@ def dyn_source(spec):
     if isinstance(spec, str):
         spec = json.loads(spec)
     params = spec.get("params")
-    if (not isinstance(params, list) or not 1 <= len(params) <= 8 or len(set(params)) != len(params)
+    if (not isinstance(params, list) or not 1 <= len(params) <= MAX_PARAMS or len(set(params)) != len(params)
             or not all(isinstance(x, str) and IDENT.match(x) and x not in LEAN_KEYWORDS for x in params)):
-        raise Rejected("params must be 1 to 8 distinct lowercase identifiers (not Lean keywords)")
+        raise Rejected(f"params must be 1 to {MAX_PARAMS} distinct lowercase identifiers (not Lean keywords)")
     pre, post, helpers = spec.get("pre"), spec.get("post"), spec.get("helpers", "")
     if not isinstance(pre, str) or not isinstance(post, str) or not isinstance(helpers, str):
         raise Rejected("pre and post must be Lean source strings")

@@ -45,12 +45,65 @@ pub const TRUST: &str = "gen_registry_trust";
 pub const BUILD: &str = "gen_registry_build";
 pub const OFF: &str = "gen_registry_off";
 
+/// Who made a Function, and what for. It travels with the Function into a
+/// registry, except for the intent, which is the user's: they decide when
+/// they publish (tools/registry.py).
+#[derive(Clone, Default)]
+pub struct Made {
+    /// What the user had asked for when it was missing.
+    pub intent: String,
+    /// The model that wrote it.
+    pub model: String,
+    /// Did Lean check it where it was made?
+    pub lean: bool,
+}
+
+impl Made {
+    pub fn to_json(&self) -> Value {
+        json!({ "intent": self.intent, "model": self.model, "lean": self.lean })
+    }
+
+    pub fn from_json(v: &Value) -> Option<Made> {
+        let text = |key: &str| -> String {
+            v[key].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect()
+        };
+        v.is_object().then(|| Made { intent: text("intent"), model: text("model"), lean: v["lean"] == true })
+    }
+}
+
+/// A Function gen needed and could not make: work for a larger model, or
+/// for whoever develops gen. `tools/registry.py wishes` reads them.
+#[derive(Clone)]
+pub struct Wish {
+    pub id: String,
+    pub args: String,
+    pub intent: String,
+    pub why: String,
+}
+
+impl Wish {
+    pub fn to_json(&self) -> Value {
+        let args = serde_json::from_str::<Value>(&self.args).unwrap_or(Value::Null);
+        json!({ "id": self.id, "args": args, "intent": self.intent, "why": self.why })
+    }
+
+    pub fn from_json(v: &Value) -> Option<Wish> {
+        let text = |key: &str| v[key].as_str().map(String::from);
+        Some(Wish { id: text("id")?, args: v["args"].to_string(), intent: text("intent")?, why: text("why")? })
+    }
+}
+
+/// Wishes kept at most; the oldest go first.
+const MAX_WISHES: usize = 32;
+
 /// Where a Function came from and how it was checked. Kept in the Store,
 /// and published with it.
 #[derive(Clone, Default)]
 pub struct Provenance {
     /// Pulled from a registry; `None` for one generated on this device.
     pub origin: Option<Origin>,
+    /// Who wrote it and what for; `None` if that is not known.
+    pub made: Option<Made>,
     /// Arguments and results it was tested with, so it can be published.
     pub examples: Vec<Example>,
     /// A proved Cell's Lean program and proof, so whoever pulls it can
@@ -111,9 +164,10 @@ pub struct Settings {
     /// Publisher keys (hex) whose bundles install without asking. Only a
     /// tap on gen's own screen adds one; anyone may remove one.
     pub trusted: Vec<String>,
+    pub wishes: Vec<Wish>,
 }
 
-static mut SETTINGS: Settings = Settings { mode: Mode::Ask, trusted: Vec::new() };
+static mut SETTINGS: Settings = Settings { mode: Mode::Ask, trusted: Vec::new(), wishes: Vec::new() };
 
 pub fn settings() -> &'static mut Settings {
     // SAFETY: single core, kernel code is not re-entered while it is held.
@@ -121,6 +175,20 @@ pub fn settings() -> &'static mut Settings {
 }
 
 impl Settings {
+    /// Remember that `wish.id` could not be made.
+    pub fn wish(&mut self, wish: Wish) {
+        self.granted(&wish.id);
+        if self.wishes.len() >= MAX_WISHES {
+            self.wishes.remove(0);
+        }
+        self.wishes.push(wish);
+    }
+
+    /// `id` exists now.
+    pub fn granted(&mut self, id: &str) {
+        self.wishes.retain(|w| w.id != id);
+    }
+
     pub fn trusts(&self, key: &str) -> bool {
         self.trusted.iter().any(|k| k == key)
     }
@@ -133,6 +201,7 @@ pub struct Candidate {
     pub origin: Origin,
     pub implementation: Implementation,
     pub examples: Vec<Example>,
+    pub made: Option<Made>,
     /// For a proved Cell: the Lean program and proof, to re-check.
     pub proof: Option<(String, String)>,
 }
@@ -141,6 +210,7 @@ impl Candidate {
     pub fn kind(&self) -> &'static str {
         match self.implementation {
             Implementation::ProvedCell { .. } => "proved",
+            Implementation::Formula(_) => "formula",
             _ => "cell",
         }
     }
@@ -246,7 +316,16 @@ pub fn check(bundle: &str, id: &str) -> Result<Candidate, String> {
             proof = Some((String::from(program), String::from(text)));
             Implementation::ProvedCell { code, params, spec }
         }
-        _ => return Err(String::from("kind is neither cell nor proved")),
+        Some("formula") => {
+            // The source is what was published; the code has to be what
+            // this gen makes of it.
+            let made = crate::formula::Formula::from_json(&f["formula"])?;
+            if made.code != code {
+                return Err(String::from("its formula does not compile to the bundle's code"));
+            }
+            Implementation::Formula(alloc::boxed::Box::new(made))
+        }
+        _ => return Err(String::from("kind is not cell, proved or formula")),
     };
     let examples: Vec<Example> = bundle["examples"]
         .as_array()
@@ -272,6 +351,7 @@ pub fn check(bundle: &str, id: &str) -> Result<Candidate, String> {
         origin: Origin { digest, publisher, key: String::from(key_hex) },
         implementation,
         examples,
+        made: f.get("made").and_then(Made::from_json),
         proof,
     })
 }
@@ -285,6 +365,10 @@ pub fn run_examples(c: &Candidate) -> Result<usize, String> {
                 let args = function::proved_args(params, &e.args).map_err(|e| format!("example {}: {e:?}", i + 1))?;
                 crate::cell::run_proved(code, &args)
             }
+            Implementation::Formula(f) => match function::calculate(f, &e.args) {
+                Ok((result, _, _)) => Ok(result),
+                Err(why) => return Err(format!("example {}: {why:?}", i + 1)),
+            },
             _ => unreachable!(),
         }
         .map_err(|err| format!("example {} {err}", i + 1))?;
@@ -324,6 +408,7 @@ pub fn install(c: Candidate) {
         fingerprint(&c.origin.key),
         &c.origin.digest[..16]
     );
+    settings().granted(&c.id);
     registry().register(Function {
         id: c.id,
         instructions: if c.instructions.is_empty() { String::from("From a registry.") } else { c.instructions },
@@ -333,7 +418,7 @@ pub fn install(c: Candidate) {
         implementation: c.implementation,
         uses: 0,
         last_used: registry().clock,
-        provenance: Provenance { origin: Some(c.origin), examples: c.examples, proof: c.proof },
+        provenance: Provenance { origin: Some(c.origin), made: c.made, examples: c.examples, proof: c.proof },
     });
 }
 

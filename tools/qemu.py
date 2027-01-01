@@ -158,7 +158,7 @@ def main(argv=None):
                     help="x,y in screen pixels; repeatable")
     ap.add_argument("--type", action="append", default=[],
                     help="a line to type on the serial console; repeatable")
-    ap.add_argument("--model", choices=["fake", "anthropic", "manual"],
+    ap.add_argument("--model", choices=["fake", "small", "llama", "anthropic", "manual"],
                     help="model backend behind the host bridge")
     ap.add_argument("--local-model", metavar="FILE",
                     help="a GGUF file for gen to run itself (docs/llm.md); implies --el2, 3 GiB more RAM and 5 cores")

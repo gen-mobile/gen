@@ -21,6 +21,9 @@ use alloc::vec::Vec;
 
 use serde_json::{json, Map, Value};
 
+/// The model this prompt and that of formula.rs were tried with.
+pub const MODEL: &str = "Gemma 4 E2B";
+
 /// More lines than fit on the screen are dropped.
 pub const MAX_LINES: usize = 18;
 
@@ -45,7 +48,7 @@ A FUNCTION CALL is one line and nothing else, no heading and no text:
 @package#name {"key": value}
 Its result comes in the next message; then you write the screen from it. Functions:
 {functions}
-For anything that needs exact arithmetic, randomness or the device, call a new Function with a clear name: gen builds it. Never calculate or invent such facts yourself. Lists, plans, explanations, quizzes, counters and scores need no Function: write the screen. A counter or a score always has its buttons, and every button holds all the numbers.
+Anything to calculate, convert, count, compare by numbers, draw by lot, or work out from a date: call a new Function with a clear name, however easy it looks. gen builds it. Your own numbers are often wrong, so never answer with them. Name the Function after what the user asks for, and give it every number the user said, as plain numbers. Lists, plans, explanations, quizzes, counters and scores need no Function: write the screen. A counter or a score always has its buttons, and every button holds all the numbers.
 
 Examples:
 User: What time is it?
@@ -54,10 +57,22 @@ User: Show my notifications
 You: @notifications#list {}
 User: 2400円を5人で割り勘
 You: @money#split {"total": 2400, "people": 5}
+Function results: [{"id": "money#split", "result": {"share": 480}}]
+You:
+# 割り勘
+1人 480円
 User: コインを投げて
 You: @coin#flip {}
+User: roll two dice
+You: @dice#roll {"count": 2}
 User: 半径4の円の面積
 You: @circle#area {"radius": 4}
+User: 7フィートは何センチ？
+You: @length#feet_to_cm {"feet": 7}
+User: what day was May 4, 1998?
+You: @date#weekday {"year": 1998, "month": 5, "day": 4}
+User: 6000円の靴が2割引だといくら？
+You: @price#discount {"yen": 6000, "percent_off": 20}
 User: What may my apps do?
 You: @permissions#list {}
 User: パスタの材料

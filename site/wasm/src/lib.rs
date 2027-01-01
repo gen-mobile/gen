@@ -36,10 +36,14 @@ mod anticipate;
 mod body;
 #[path = "../../../kernel/src/calendar.rs"]
 mod calendar;
+#[path = "../../../kernel/src/cell_program.rs"]
+mod cell_program;
 #[path = "../../../kernel/src/contract.rs"]
 mod contract;
 #[path = "../../../kernel/src/device_functions.rs"]
 mod device_functions;
+#[path = "../../../kernel/src/formula.rs"]
+mod formula;
 #[path = "../../../kernel/src/function.rs"]
 mod function;
 #[path = "../../../kernel/src/generator.rs"]
@@ -129,6 +133,21 @@ pub mod https {
     }
 }
 
+pub mod entropy {
+    /// Good enough for dice: the browser's clock, stirred.
+    pub fn u64() -> Result<u64, &'static str> {
+        static mut STATE: u64 = 0;
+        // SAFETY: one thread.
+        let mut x = unsafe { STATE } ^ crate::web::uptime_ms().wrapping_add(0x9e37_79b9_7f4a_7c15);
+        for m in [0xbf58_476d_1ce4_e5b9, 0x94d0_49bb_1331_11eb] {
+            x = (x ^ (x >> 30)).wrapping_mul(m);
+        }
+        x ^= x >> 31;
+        unsafe { STATE = x };
+        Ok(x)
+    }
+}
+
 pub mod rtc {
     use alloc::string::String;
     pub fn iso8601() -> String {
@@ -139,6 +158,9 @@ pub mod rtc {
     }
     pub fn offset() -> i64 {
         crate::web::utc_offset()
+    }
+    pub fn today() -> i64 {
+        (crate::web::unix_secs() as i64 + crate::web::utc_offset() * 60).div_euclid(86_400)
     }
     /// The browser knows the time and the zone it is in.
     pub fn local() -> (String, String, bool) {
@@ -287,6 +309,11 @@ pub extern "C" fn gen_inspect() -> usize {
                 "id": f.id, "kind": "proved-cell", "instructions": f.instructions, "uses": f.uses,
                 "lastUsed": f.last_used, "params": params, "bytes": code.len(),
                 "code": code.iter().map(|b| alloc::format!("{b:02x}")).collect::<String>(),
+            }),
+            function::Implementation::Formula(formula) => json!({
+                "id": f.id, "kind": "formula", "instructions": f.instructions, "uses": f.uses,
+                "lastUsed": f.last_used, "source": formula.source, "bytes": formula.code.len(),
+                "code": formula.code.iter().map(|b| alloc::format!("{b:02x}")).collect::<String>(),
             }),
             function::Implementation::External { package } => json!({
                 "id": f.id, "kind": "external", "instructions": f.instructions, "uses": f.uses,

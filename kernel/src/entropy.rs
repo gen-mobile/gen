@@ -38,6 +38,11 @@ fn source() -> Option<&'static mut Source> {
         let source = &mut *(&raw mut SOURCE);
         if source.is_none() {
             *source = find();
+            static TOLD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+            if source.is_none() && TOLD.load(core::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
+            TOLD.store(true, core::sync::atomic::Ordering::Relaxed);
             crate::println!(
                 "gen: randomness: {}",
                 match source {

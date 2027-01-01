@@ -6,10 +6,10 @@
 //! guest or its own model for now, not both. The rest of that RAM holds
 //! the model's tables and cache.
 //!
-//! It writes screens as sketches (sketch.rs), proposes Intents, and calls
-//! Functions. It is not asked to write Cells or proofs, which are beyond a
-//! model of this size: those go to the host's model when one is connected,
-//! and otherwise a missing Function has to come from a registry.
+//! It writes screens as sketches (sketch.rs), proposes Intents, calls
+//! Functions, and writes missing ones as formulas (formula.rs). It is not
+//! asked for assembly or proofs, which are beyond a model of this size: what
+//! a formula cannot say goes to the host's model when one is connected.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -19,13 +19,14 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gen_llm::quant::Cpu;
+use gen_llm::session::ASIDE_CONTEXT;
 use gen_llm::{Gguf, Pool, Session};
 use sha2::{Digest, Sha256};
 
 use crate::isolation::{BLOCK_1G, GUEST_HIGH_START};
 use crate::model::{Dialect, Message, ModelBackend};
 use crate::overlay::{Storage, SECTOR};
-use crate::{anticipate, sketch, smp};
+use crate::{anticipate, formula, sketch, smp};
 
 /// Tokens the model keeps in mind: the system prompt, the conversation and
 /// its reply.
@@ -354,7 +355,7 @@ impl Local {
         }
     }
 
-    fn reply(&mut self, system: &str, messages: &[Message], limit: usize, each: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+    fn reply(&mut self, system: &str, messages: &[Message], aside: bool, each: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
         let turns: Vec<(&str, String)> = messages.iter().map(|m| (m.role, shortened(&if m.role == "user" { sketch::told(&m.content) } else { m.content.clone() }))).collect();
         #[cfg(feature = "board-pixel8")]
         let _fast = if self.fast.is_none() { crate::zuma::Fast::start() } else { None };
@@ -363,7 +364,7 @@ impl Local {
         let mut from = 0;
         let prompt = loop {
             let prompt = session.prompt(system, turns[from..].iter().map(|(r, t)| (*r, t.as_str())));
-            if prompt.len() + limit <= CONTEXT {
+            if prompt.len() + MAX_REPLY <= if aside { ASIDE_CONTEXT } else { CONTEXT } {
                 break prompt;
             }
             from += 2;
@@ -373,10 +374,15 @@ impl Local {
         };
         let start = crate::timer::ticks();
         let mut first = None;
-        let (text, stop, cost) = session.reply(&Cores, &prompt, limit, |text| {
+        let each = |text: &str| {
             first.get_or_insert_with(|| seconds_since(start));
             each(text)
-        })?;
+        };
+        let (text, stop, cost) = if aside {
+            session.aside(|s| s.reply(&Cores, &prompt, MAX_REPLY, each))?
+        } else {
+            session.reply(&Cores, &prompt, MAX_REPLY, each)?
+        };
         crate::println!(
             "gen: model: {} tokens read ({} known), first word after {} s; {} written, {} s in all ({stop:?})",
             cost.read, cost.reused, first.unwrap_or_default(), cost.written, seconds_since(start)
@@ -404,13 +410,22 @@ fn shortened(text: &str) -> String {
 
 impl ModelBackend for Local {
     fn complete(&mut self, system: &str, messages: &[Message]) -> Result<String, String> {
-        if system == anticipate::SYSTEM_PROMPT && self.session().is_some() {
-            return self.reply(system, messages, MAX_REPLY, &mut |_| true);
+        // What gen asks beside the conversation: what the signals mean, how
+        // to calculate something.
+        if [anticipate::SYSTEM_PROMPT, formula::INSTRUCTIONS].contains(&system) && self.session().is_some() {
+            return self.reply(system, messages, true, &mut |_| true);
         }
         match &mut self.host {
             Some(host) => host.complete(system, messages),
             None => Err(String::from("the model on this device does not write Cells, and no other is connected")),
         }
+    }
+
+    fn name(&mut self) -> String {
+        if self.session().is_some() {
+            return format!("{}, on this device", sketch::MODEL);
+        }
+        self.host.as_mut().map_or(String::from("no model"), |h| h.name())
     }
 
     fn dialect(&mut self) -> Dialect {
@@ -421,7 +436,7 @@ impl ModelBackend for Local {
         if self.session().is_none() {
             return self.complete(system, messages);
         }
-        self.reply(system, messages, MAX_REPLY, &mut |text| {
+        self.reply(system, messages, false, &mut |text| {
             partial(text);
             !sketch::complete(text)
         })

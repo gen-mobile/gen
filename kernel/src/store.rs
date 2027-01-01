@@ -5,7 +5,8 @@
 //!   sector 1.. payload: one JSON document
 //!
 //! The document holds every generated Cell (code, grants, instructions and
-//! usage), the surface on screen with its data model, what the user allows
+//! usage), where each came from (`registry::Provenance`), the Functions
+//! gen could not make (`registry::Wish`), the surface on screen with its data model, what the user allows
 //! each package (kernel/src/permission.rs), and the Generator's
 //! recent conversation. Device Functions
 //! are not stored: they ship with the core. Cells that go unused are
@@ -69,6 +70,27 @@ impl Store {
             let (Some(id), Some(code)) = (f["id"].as_str(), f["code"].as_str().and_then(from_hex)) else {
                 continue;
             };
+            if let Some(formula) = f.get("formula") {
+                // The code is made again from the source, not believed.
+                match crate::formula::Formula::from_json(formula) {
+                    Ok(made) => {
+                        registry.register(Function {
+                            id: String::from(id),
+                            instructions: String::from(f["instructions"].as_str().unwrap_or("")),
+                            params: Vec::new(),
+                            returns: Type::Object,
+                            enabled: true,
+                            implementation: Implementation::Formula(alloc::boxed::Box::new(made)),
+                            uses: f["uses"].as_u64().unwrap_or(0),
+                            last_used: f["lastUsed"].as_u64().unwrap_or(0),
+                            provenance: provenance_from(f),
+                        });
+                        cells += 1;
+                    }
+                    Err(e) => crate::println!("gen: store: cannot make {id} again: {e}"),
+                }
+                continue;
+            }
             let strings = |key: &str| -> Vec<String> {
                 f[key].as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default()
             };
@@ -107,6 +129,7 @@ impl Store {
             .as_array()
             .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
             .unwrap_or_default();
+        sources.wishes = doc["registry"]["wishes"].as_array().into_iter().flatten().filter_map(crate::registry::Wish::from_json).collect();
         let surface = doc.get("surface").filter(|s| !s.is_null()).map(Value::to_string);
         let history = doc["history"]
             .as_array()
@@ -156,6 +179,15 @@ impl Store {
                     "lastUsed": f.last_used,
                     "provenance": provenance_to(f),
                 })),
+                Implementation::Formula(formula) => Some(json!({
+                    "id": f.id,
+                    "instructions": f.instructions,
+                    "formula": formula.to_json(),
+                    "code": to_hex(&formula.code),
+                    "uses": f.uses,
+                    "lastUsed": f.last_used,
+                    "provenance": provenance_to(f),
+                })),
                 // Re-listed from the provider on every boot.
                 Implementation::Device(_) | Implementation::External { .. } => None,
             })
@@ -174,6 +206,7 @@ impl Store {
             "registry": {
                 "mode": if crate::registry::settings().mode == crate::registry::Mode::Off { "off" } else { "ask" },
                 "trusted": crate::registry::settings().trusted,
+                "wishes": crate::registry::settings().wishes.iter().map(crate::registry::Wish::to_json).collect::<Vec<_>>(),
             },
             "history": history
                 .iter()
@@ -196,6 +229,7 @@ fn provenance_to(f: &Function) -> Value {
     let p = &f.provenance;
     json!({
         "origin": p.origin.as_ref().map(|o| json!({"digest": o.digest, "publisher": o.publisher, "key": o.key})),
+        "made": p.made.as_ref().map(crate::registry::Made::to_json),
         "examples": p.examples.iter().map(crate::registry::Example::to_json).collect::<Vec<_>>(),
         "proof": p.proof.as_ref().map(|(program, proof)| json!({"program": program, "proof": proof})),
     })
@@ -210,6 +244,7 @@ fn provenance_from(f: &Value) -> crate::registry::Provenance {
             publisher: text(&o["publisher"]),
             key: text(&o["key"]),
         }),
+        made: p.get("made").and_then(crate::registry::Made::from_json),
         examples: p["examples"]
             .as_array()
             .map(|a| a.iter().filter_map(crate::registry::Example::from_json).collect())

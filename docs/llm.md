@@ -3,7 +3,7 @@
 gen can run its own language model, on its own cores, with no computer and
 no network behind it. It is one more backend behind the
 [Generator](concepts.md#generator)'s model interface; the bridge to a
-larger model on a computer stays, and is still what writes Cells.
+larger model on a computer stays, and still writes what this one cannot.
 
 ```
 user's Intent
@@ -71,9 +71,83 @@ too kind):
 
 The prompt was changed after looking at each set, so "now" flatters it;
 expect something like the 8 and 9 of 14 on requests it has not met, and
-better on taps, which were most of the failures. It still answers from
-memory where it should call a Function (a BMI, the weekday of a date), and
-does not try a Function it was not told about (taking a photo).
+better on taps, which were most of the failures. It does not try a Function
+it was not told about (taking a photo).
+
+Asked to calculate something, it used to answer from memory, often wrongly
+(a BMI, the weekday of a date): it called a Function for 8 of 16 such
+requests. Since 2027-01-01 the prompt says that its own numbers are not to be
+trusted and shows more such calls, and it calls one for all 16, and for 24 of
+28 it had not met. What it then writes is the next section.
+
+## Formulas: Functions the small model makes
+
+A model of this size cannot write a Cell: no assembly that runs, no Lean
+proof. It can write a few lines of Python. So that is what gen asks for when
+a Function is missing, and gen does the rest on the device, without a
+computer:
+
+```
+"身長172cm、体重65kgのBMIは？"
+  -> @bmi#calculate {"height_cm": 172, "weight_kg": 65}      no such Function
+  -> def calculate(height_cm, weight_kg):                    the model writes
+         bmi = weight_kg / (height_cm / 100)**2
+         return {"bmi": bmi}
+  -> a program in the language of proof-carrying Cells       gen (formula.rs)
+  -> AArch64 code, 1.2 KB                                    gen (cell_program.rs)
+  -> run as a Cell: {"bmi": 21.9713}
+  -> gen's own screen: is this the right calculation?        the user
+  -> registered, and kept in the Store
+```
+
+![The formula the model wrote, on gen's screen](images/formula.png)
+
+**The language** is the part of Python a formula needs: assignments, `if`,
+arithmetic, comparisons, `round`, `min`, `max`, `sum`, lists, dicts,
+`[... for i in range(n)]`. gen adds `random`, `choice`, `days` and `today`.
+Python never runs. gen works out each result as an exact fraction of whole
+numbers over the arguments, so 0.1 + 0.2 is 0.3, and a division by zero or
+a number too large gives no answer instead of a wrong one. When an argument
+later comes with more decimals than the Cell was made for, gen makes it again
+from the source.
+
+Roots, logarithms and powers with a variable exponent are not in it. gen does
+not ask the model to try another way: asked again for compound interest, it
+wrote simple interest, which runs and is wrong. gen says that it could not
+make the Function, and remembers it: `tools/registry.py wishes --store DISK`
+lists what a larger model or a developer should write.
+
+**The user checks the formula.** gen can show that the Cell calculates what
+the formula says. Nobody but the user knows if the formula is what they
+meant, and the model is no help: asked to check its own work, it approved
+every mistake we showed it. So gen shows the formula, the values and the
+result on its own screen, says which arguments were not used, and lets the
+user keep it, drop it, or say what is wrong, which the model then corrects.
+A Function that takes no values, such as a coin, is kept without asking.
+
+**How well it does**, with each request new to it: of 14, it gave the right
+result for 12. One it worked out in its head, rightly, without a Function;
+one (the sum of two dice) was refused by a check that has since been
+corrected. One of the 12 is right only for most values: its leap year
+forgets that 2000 was one. That is the kind of mistake the user has to
+see.
+
+**What checks the compiler.** With a computer connected, Lean proves each
+formula's Cell before it is kept, and compiles it again: the bytes have to be
+the same. Without one, the device is on its own, so
+`tools/formula_check.py` compares it beforehand with the compiler in
+`tools/pcc.py` and clang (the same bytes for random programs), with Python
+(the same results, in an emulator) and with Lean.
+
+**Where it came from** stays with it. The Store keeps, for every Function
+made on the device by any model, which model wrote it and which words of the
+user it was for; `functions#origin` tells the user. It can be published like
+any other ([registry.md](registry.md)).
+
+The model writes formulas in a conversation of its own. Behind the
+instructions for screens it went on writing screens. gen-llm keeps a second
+cache for that (`Session::aside`), so the long instructions for screens are
+not read again afterwards.
 
 ## The runtime
 
@@ -166,7 +240,8 @@ memory at its lowest rate, and each token reads more than a gigabyte.
 | Screens, Function calls | yes | when there is no local model |
 | Speech to text ([voice.md](voice.md)) | yes, if it has its ears; the sound stays on the device | when there is no local model |
 | Proposals from notifications, mail and the calendar ([anticipation.md](anticipation.md)) | yes, they stay on the device | when there is no local model |
-| Cells and proofs | no | if one is connected |
+| Functions that calculate (formulas) | yes | when there is no local model, as proved Cells |
+| Other Cells, and proofs | no | if one is connected |
 
-Without a host, a Function that does not exist yet cannot be built, and gen
-says so.
+Without a host, a Function that is more than a calculation cannot be built,
+and gen says so.
