@@ -137,13 +137,20 @@ tools/virtual_phone.py                             # from then on
 - A click is a tap. gen has no driver for a keyboard: type a request in the
   terminal and press Enter, Japanese included.
 - It listens to the input chosen in the Mac's System Settings and prints its
-  name; `--sound mac:N` takes another. "No sound from the microphone" on
+  name; `--sound mac:MacBook`, part of a name, takes another. "No sound from the microphone" on
   screen means that only zeros came: the input is muted or an app's virtual
   one, or the terminal is not allowed to use it (System Settings > Privacy &
   Security > Microphone, then open the terminal again).
 - "写真を撮って" takes a picture with the Mac's camera once gen's own screen
   has asked; macOS asks too, for the terminal. `--picture testcard` takes a
   test picture instead.
+- `--android` boots an Android guest as well ([hypervisor.md](hypervisor.md)),
+  from `cf.bundle` and the newest `.simg` in `~/gen-pixel8/cf` or the
+  directory given. The virtual machine then has 6 GiB of RAM. The model is
+  ready after 17 s, and the notes app in the guest can be asked after about a
+  minute (56 and 67 s). "メモを追加して、牛乳を買う" then leads to gen's permission screen,
+  and the app saves the note. Android starts afresh every time, so what its
+  apps saved is gone when the window closes.
 - Closing the window or Ctrl-C in the terminal stops the helpers too.
 - Its disks are in `tmp/phone/`; delete `store.img` for a gen that has
   forgotten everything.

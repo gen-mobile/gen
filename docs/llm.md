@@ -192,9 +192,15 @@ to read the weights, 3 s to check them, 20 s for the instructions.
 
 ## Where the weights are
 
-The weights live in the high RAM that an Android guest would otherwise have
-(`isolation::GUEST_HIGH_START`), so for now gen runs either a guest or its
-own model.
+The weights live in high RAM (`isolation::GUEST_HIGH_START`): all of it, or
+beside an Android guest the GiBs after the guest's share (`gen.guest_gib=N`,
+`isolation::model_ram`). On the Pixel 8 gen uses four such GiBs and a guest
+gets them all, so there it is still one or the other.
+
+Beside a guest the two take turns: the guest's vCPUs leave the worker cores
+when the model starts to compute and come back when gen next runs the guest
+(`vm::pause`). The guest's clock goes on meanwhile. On an M4 the model wrote
+57 tokens in 1.5 s with Android up, 38 tokens/s.
 
 At boot gen copies them from storage. `tools/model_image.py` writes a header
 with the SHA-256 of each 64 MiB of the file, and gen knows the SHA-256 of the

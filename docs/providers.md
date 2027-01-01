@@ -168,6 +168,14 @@ anything that changes the meaning of a message gets a new version.
   Object, list, enum and shared (referenced) types are written out, and a
   name ending in `?` is optional. Without this a model has only the
   description and guesses the argument names.
+- **What a small model is asked.** The model on the device overlooks an app's
+  Functions in that list: asked to take a note, it drew a screen that looked
+  like one and saved nothing. So they are not in its list. gen first asks it
+  apart from the conversation whether the request is for one of them
+  (`sketch::apps_prompt`, `Generator::app_call`), and makes the call it names,
+  after the usual permission. With the wording in use, 17 of 18 requests
+  tried in Japanese and English came out as meant; "買い物リストに卵を追加して" went to the
+  notes app when no list was on screen to change.
 - **Calls.** The Generator and Cells call an app's Function by id like any
   other. A disabled one fails with `ERROR_DISABLED` without reaching the
   app. Argument checks are the app's.

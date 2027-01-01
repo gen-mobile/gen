@@ -291,6 +291,7 @@ gen.
 | Claim | How |
 | --- | --- |
 | A guest reaches only guest RAM (both parts, and only the high GiBs gen found), whatever address it uses, and with GICv2 the two pages of the virtual CPU interface as non-executable device memory: never gen's kernel, a Cell's window, or another device | Kani: `stage2::proofs::guest_reaches_only_its_ram` |
+| gen's own model, in the high GiBs after the guest's share, is out of the guest's reach: by its own addresses and by the buffers it hands gen, whatever share is asked for | Kani: `stage2::proofs::guest_never_reaches_the_model` |
 | All of guest RAM is mapped, and outside it only those two pages | Kani: `guest_ram_is_exactly_mapped` (for every N, including more than four, which `build` caps) |
 | `stage2::translate`, which gen uses to read what a guest hands it, accepts exactly ranges inside guest RAM and agrees with the MMU | Kani: `translate_matches_walk` |
 | gen never executes guest RAM, and Cells cannot touch it; no GiB past the N found is mapped | Kani: `isolation::proofs::guest_ram_is_kernel_data`, `cell_reaches_only_the_user_window`, `nothing_else_is_mapped`, on both boards |
