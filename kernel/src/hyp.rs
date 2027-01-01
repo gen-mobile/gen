@@ -692,8 +692,20 @@ hyp_boot:                           // x3 = top of this core's EL2 stack
     // use them (ICC_SRE_EL2: Enable, DIB, DFB, SRE).
     mrs     x1, id_aa64pfr0_el1
     ubfx    x1, x1, #24, #4
-    cbz     x1, 1f
-    mov     x1, #0xf
+    cbnz    x1, 2f
+    // macOS's hypervisor leaves that field 0 and has one all the same: then
+    // the distributor says so (the same two looks as gic::detect).
+    ldr     x2, ={gicd}
+    mov     x3, #0xfe8              // GICD_PIDR2 of a GICv2
+    ldr     w1, [x2, x3]
+    ubfx    w1, w1, #4, #4
+    cbnz    w1, 1f
+    mov     x3, #0xffe8             // and of a GICv3
+    ldr     w1, [x2, x3]
+    ubfx    w1, w1, #4, #4
+    cmp     w1, #3
+    b.lo    1f
+2:  mov     x1, #0xf
     msr     S3_4_C12_C9_5, x1
     isb
     mrs     x1, S3_4_C12_C11_1      // ICH_VTR_EL2: ListRegs is n - 1
@@ -732,6 +744,7 @@ hyp_marker:                         // framebuffer, kick register, kick value
     esr = const offset_of!(Context, esr),
     gic3 = const offset_of!(Context, gic3),
     ich_lrs = const ICH_LRS,
+    gicd = const crate::board::GIC.distributor,
     hvc_run = const HVC_RUN,
     hvc_flush = const HVC_FLUSH,
     hvc_smc = const HVC_SMC,
