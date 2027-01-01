@@ -62,11 +62,17 @@ pub fn listen(gpu: &mut Gpu, input: &mut Option<Input>, generator: &mut Generato
     let result = follow(&mut mic, gpu, input, generator, ja);
     // Off before anything else happens.
     drop(mic);
-    match result? {
+    match result.as_ref().map_err(String::clone)? {
         End::Spoken => {}
         End::Cancelled => return Ok(Outcome::Nothing),
-        End::Silent => {
-            show(gpu, &Bar::Busy(if ja { "聞こえませんでした" } else { "I heard nothing" }), ja);
+        End::Silent | End::Dead => {
+            let text = match (&result, ja) {
+                (Ok(End::Dead), true) => "マイクから音が届いていません",
+                (Ok(End::Dead), false) => "No sound from the microphone",
+                (_, true) => "聞こえませんでした",
+                (_, false) => "I heard nothing",
+            };
+            show(gpu, &Bar::Busy(text), ja);
             let end = timer::ticks() + 3 * TICK_HZ / 2;
             while timer::ticks() < end && tapped(input).is_none() {
                 core::hint::spin_loop();
@@ -86,6 +92,9 @@ enum End {
     Spoken,
     Cancelled,
     Silent,
+    /// Nothing but zeros came: no real microphone is that quiet. It is
+    /// muted, not a microphone, or gen may not use it.
+    Dead,
 }
 
 /// Give the model what the microphone brings until the utterance is over.
@@ -94,9 +103,11 @@ fn follow(mic: &mut mic::Open, gpu: &mut Gpu, input: &mut Option<Input>, generat
     let mut utterance = Utterance::new();
     // For the log: is the voice loud enough, and gen quick enough?
     let (mut loudest, mut samples, mut busy) = (0f32, 0, 0);
-    let end = loop {
+    let mut alive = false;
+    let mut end = loop {
         show(gpu, &Bar::On(utterance.level), ja);
         let (sound, last) = mic.read()?;
+        alive |= sound.iter().any(|&s| s != 0);
         let mut speech = utterance.push(&sound);
         loudest = loudest.max(utterance.level);
         samples += sound.len();
@@ -122,6 +133,10 @@ fn follow(mic: &mut mic::Open, gpu: &mut Gpu, input: &mut Option<Input>, generat
     };
     let ms = busy * 1000 / smp::frequency();
     crate::println!("gen: voice: {} ms of sound, loudest {loudest:.4}, the model took {ms} ms", samples * 1000 / speech::RATE as usize);
+    if matches!(end, End::Silent) && !alive && samples > speech::RATE as usize / 2 {
+        crate::println!("gen: voice: only zeros came from the microphone: it is muted, the wrong one, or not allowed (docs/running.md)");
+        end = End::Dead;
+    }
     Ok(end)
 }
 

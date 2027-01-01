@@ -22,6 +22,8 @@ mod body;
 mod bigcore;
 mod calendar;
 mod camera;
+mod motion;
+mod motion_link;
 mod board;
 mod cell;
 mod cell_program;
@@ -60,6 +62,7 @@ mod input;
 mod irq;
 #[allow(dead_code)] // the hardware model in it is used only by the proofs
 mod isolation;
+mod mmio;
 mod mmu;
 mod overlay;
 mod permission;
@@ -387,6 +390,7 @@ extern "C" fn kmain(device_tree: usize, loaded_at: usize) -> ! {
     device_functions::register_all(function::registry());
     provider::attach(function::registry());
     camera::init(function::registry());
+    motion_link::init(function::registry());
     signals::register(function::registry());
     #[cfg(feature = "conformance")]
     https::register(function::registry());

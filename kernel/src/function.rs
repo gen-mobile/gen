@@ -211,6 +211,13 @@ impl Registry {
         self.functions.iter()
     }
 
+    /// Is `id` a Cell with a proof of a spec that came with gen? One of a
+    /// contract will not do for what gen itself relies on.
+    pub fn proved_by_gen(&self, id: &str) -> bool {
+        self.get(id)
+            .is_some_and(|f| matches!(&f.implementation, Implementation::ProvedCell { spec, .. } if spec.is_empty()))
+    }
+
     /// The package a Function belongs to for permissions, and who
     /// implements it. An app's package is its Android package name.
     ///

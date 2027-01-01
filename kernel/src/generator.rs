@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use crate::a2ui::Renderer;
 use crate::anticipate::{self, Proposal, Signal};
 use crate::body::{self, State};
+use crate::motion;
 use crate::function::{self, registry, Function, Implementation, Type};
 use crate::contract::{self, Draft};
 use crate::formula::{self, Formula};
@@ -607,6 +608,11 @@ impl Generator {
         let id = call["id"].as_str().unwrap_or("");
         let args = call.get("args").cloned().unwrap_or(json!({})).to_string();
         crate::println!("gen: model calls {id} {args}");
+        // No joint moves but by commands from a proved Cell: have one first.
+        let may_move = id == motion::MOVE && registry().get(id).is_some_and(|f| registry().verdict(f, &args).1 == Verdict::Run);
+        if may_move && let Err(e) = self.prove_first(motion::STEP, motion::EXAMPLE) {
+            crate::println!("gen: {}: {e}", motion::STEP);
+        }
         let mut result = registry().call(id, &args);
         if let Err(function::Error::App { code, message }) = &result {
             crate::println!("gen: {id} failed in the app: error {code}: {message}");
@@ -1301,7 +1307,7 @@ impl Generator {
             .into_iter()
             .filter_map(|signal| states.iter().find(|(id, _)| *id == signal.id).map(|(_, state)| (signal, *state)))
             .collect();
-        let mut proposals = body::proposals(&own, !upcoming.is_empty(), ja);
+        let mut proposals = body::proposals(&own, !upcoming.is_empty(), registry().get(motion::MOVE).is_some(), ja);
         if !found.is_empty() {
             let (now, _, known) = crate::rtc::local();
             let request = anticipate::request(&found, known.then_some(now.as_str()), &upcoming);
@@ -1343,22 +1349,11 @@ impl Generator {
         if !allowed {
             return Ok(true);
         }
-        // Only a proof of the spec that came with gen will do, not one of
-        // a contract.
-        let proved = registry().get(body::REDUCE).is_some_and(
-            |f| matches!(&f.implementation, Implementation::ProvedCell { spec, .. } if spec.is_empty()),
-        );
-        if !proved {
+        if !registry().proved_by_gen(body::REDUCE) {
             if self.body_attempts == MAX_BODY_ATTEMPTS {
                 return Ok(true); // the minutes are forgotten unread
             }
-            crate::println!("gen: {} does not exist, generating a Cell", body::REDUCE);
-            let spec = self.toolchain.spec(body::REDUCE).filter(|spec| spec.generated.is_none());
-            let made = match spec {
-                Some(spec) => self.generate_proved_cell(body::REDUCE, body::EXAMPLE, &spec),
-                None => Err(String::from("no proof checker is connected")),
-            };
-            if let Err(e) = made {
+            if let Err(e) = self.prove_first(body::REDUCE, body::EXAMPLE) {
                 crate::println!("gen: {}: {e}", body::REDUCE);
                 self.body_attempts += 1;
                 self.anticipation_retry = crate::timer::ticks() + ANTICIPATION_RETRY_TICKS;
@@ -1367,6 +1362,18 @@ impl Generator {
         }
         signals::reduce_body(|args| registry().call(body::REDUCE, args).map_err(|e| format!("{e:?}")))?;
         Ok(true)
+    }
+
+    /// Have the Cell `id` that gen itself relies on: if there is none, the
+    /// model writes one, tried with `example`, and Lean checks its proof of
+    /// the spec that came with gen.
+    fn prove_first(&mut self, id: &str, example: &str) -> Result<(), String> {
+        if registry().proved_by_gen(id) {
+            return Ok(());
+        }
+        crate::println!("gen: {id} does not exist, generating a Cell");
+        let spec = self.toolchain.spec(id).filter(|spec| spec.generated.is_none());
+        self.generate_proved_cell(id, example, &spec.ok_or("no proof checker is connected")?)
     }
 
     /// The user answered gen's question about reading a source. `Some(intent)`
@@ -1661,6 +1668,16 @@ fn permission_surface(package: &str, call: &Value, ja: bool) -> String {
                 "A proved calculation turns your heart rate and sleep into short states like \"slept less than 5 hours\", and gen suggests what you may want to do. No model gets the records or the states.",
             ),
         })
+    } else if package == motion::PACKAGE {
+        let moves = motion::words(&call["args"]);
+        let moves = match moves.char_indices().nth(120) {
+            Some((end, _)) => format!("{}...", &moves[..end]),
+            None => moves,
+        };
+        format!("{} {moves}", t(
+            "関節の角度をモデルに伝え、頼まれた動きをさせます。範囲、速さ、力の上限は証明済みの計算が守ります。動いている間は画面に触れると止まり、体が逆らうと力を抜きます。",
+            "gen tells the model the angles of your joints and makes the movements you ask for. A proved calculation keeps them within limits of range, speed and force. Touch the screen to stop; gen lets go when your body resists.",
+        ))
     } else if package == registry_net::origin() && registry().get(id).is_none() {
         // Not a call of the model's: gen itself looks for the Function.
         format!("{} {id}", t(
@@ -1694,6 +1711,8 @@ fn permission_surface(package: &str, call: &Value, ja: bool) -> String {
             }
         } else if crate::https::is_origin(package) {
             t("# このサーバーへの接続を許可しますか?", "# Connect to this server?")
+        } else if package == motion::PACKAGE {
+            t("# 体を動かしてよいですか?", "# Let gen move your body?")
         } else if permission::SENSORS.contains(&package) {
             t("# カメラの利用を許可しますか?", "# Allow the camera?")
         } else {
@@ -1809,10 +1828,10 @@ fn is_function_id(id: &str) -> bool {
     matches!(id.split_once('#'), Some((p, n)) if ok(p) && ok(n))
 }
 
-/// The body's Functions are for gen's own anticipation: no model is told
-/// about them.
+/// The body's Functions are for gen's own anticipation, and `motion#step`
+/// for `motion#move`: no model is told about them.
 fn internal(id: &str) -> bool {
-    function::package_of(id) == Source::Body.package()
+    function::package_of(id) == Source::Body.package() || id == motion::STEP
 }
 
 /// Every enabled Function as the model sees it, one line each:

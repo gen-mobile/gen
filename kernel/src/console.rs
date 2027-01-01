@@ -2,11 +2,12 @@
 //! for an external provider (messages are lines of JSON), and for the
 //! debug bridge (raw bytes; `debug_bridge.rs`).
 //!
-//! The consoles of the debug bridge, the camera and the microphone are told
+//! The consoles of the debug bridge, the camera, the microphone and a body are told
 //! apart by their bus: QEMU is started with
 //! `virtio-serial-device,max_ports=1` for the bridge
 //! (`tools/qemu.py --bridge`), `max_ports=2` for the camera (`--camera`) and
-//! `max_ports=3` for the microphone (`--mic`), and every other bus keeps
+//! `max_ports=3` for the microphone (`--mic`) and `max_ports=4` for a body
+//! to move (`--body`), and every other bus keeps
 //! QEMU's default of 31 ports. The host links are counted without them, so
 //! adding one does not move the others.
 
@@ -35,6 +36,8 @@ enum Role {
     Camera,
     /// A microphone's sound source (`max_ports=3`, docs/voice.md).
     Mic,
+    /// A body gen can move (`max_ports=4`, docs/motion.md).
+    Body,
 }
 
 fn role(device: &Device) -> Role {
@@ -42,6 +45,7 @@ fn role(device: &Device) -> Role {
         1 => Role::Bridge,
         2 => Role::Camera,
         3 => Role::Mic,
+        4 => Role::Body,
         _ => Role::Host,
     }
 }
@@ -87,6 +91,11 @@ impl Console {
     /// The microphone's console, if QEMU was given one.
     pub fn init_mic() -> Option<Console> {
         Self::open(find(0, Role::Mic)?)
+    }
+
+    /// The console of a body to move, if QEMU was given one.
+    pub fn init_body() -> Option<Console> {
+        Self::open(find(0, Role::Body)?)
     }
 
     fn open(device: Device) -> Option<Console> {

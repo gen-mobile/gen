@@ -212,14 +212,15 @@ def fake_proved_cell(messages):
             proof = f.read()
         return json.dumps({"cell": {"instructions": "Tip rounded down, and the total. Result: {\"tip\": int, \"total\": int}.",
                                     "program": program, "proof": proof}})
-    if "body#reduce" in messages[0]["content"]:
-        example = os.path.join(ROOT, "proofs", "examples", "body_reduce")
-        with open(os.path.join(example, "program.lean")) as f:
-            program = f.read()
-        with open(os.path.join(example, "proof.lean")) as f:
-            proof = f.read()
-        return json.dumps({"cell": {"instructions": "One minute of body signals into named states.",
-                                    "program": program, "proof": proof}})
+    for function, name, what in (("body#reduce", "body_reduce", "One minute of body signals into named states."),
+                                 ("motion#step", "motion_step", "The next command for one joint, within its limits.")):
+        if function in messages[0]["content"]:
+            example = os.path.join(ROOT, "proofs", "examples", name)
+            with open(os.path.join(example, "program.lean")) as f:
+                program = f.read()
+            with open(os.path.join(example, "proof.lean")) as f:
+                proof = f.read()
+            return json.dumps({"cell": {"instructions": what, "program": program, "proof": proof}})
     example = os.path.join(ROOT, "proofs", "examples", "money_split")
     with open(os.path.join(example, "program.lean")) as f:
         program = f.read()
@@ -257,6 +258,38 @@ def fake_anticipate(messages):
         elif "milk" in text.lower():
             propose(s, "Make a shopping list", f"{s['from']} says: {text}")
     return json.dumps({"proposals": proposals[:3]}, ensure_ascii=False)
+
+
+# What the fake model moves (docs/motion.md), by words in the request.
+FAKE_MOVES = [
+    (("手を振", "wave"), {"poses": [
+        {"rightShoulderAbduction": 85, "rightShoulderRotation": -80, "rightElbowFlexion": 110},
+        {"rightElbowFlexion": 50}, {"rightElbowFlexion": 110}, {"rightElbowFlexion": 50}]}),
+    (("伸び", "stretch", "両腕"), {"poses": [{"leftShoulderAbduction": 155, "rightShoulderAbduction": 155}], "seconds": 3}),
+    (("お辞儀", "bow"), {"poses": [{"backFlexion": 35, "neckFlexion": 20}, {"backFlexion": 0, "neckFlexion": 0}]}),
+    (("肘", "elbow"), {"poses": [{"rightElbowFlexion": 300}]}),  # further than an elbow goes
+]
+
+
+def moved(result):
+    """The screen after motion#move or motion#pose."""
+    body = result.get("result", {})
+    if "photo" not in body:
+        text = f"動かせませんでした ({result.get('error')}) {result.get('message', '')}"
+    elif "stopped" in body:
+        text = "途中で止まりました: " + body["stopped"]
+    elif "finished" in body:
+        text = "動かし終えて、力を抜きました。"
+    else:
+        text = "今の姿勢です。"
+    picture = [{"id": "photo", "component": "Image", "url": body["photo"], "description": "体の姿勢"}] if "photo" in body else []
+    return surface([
+        {"id": "root", "component": "Column", "children": ["title", *(p["id"] for p in picture), "body", "back"]},
+        {"id": "title", "component": "Text", "text": "# 体"},
+        *picture,
+        {"id": "body", "component": "Text", "text": text},
+        *back_button(),
+    ])
 
 
 def fake_transcribe(request):
@@ -313,6 +346,9 @@ def fake_complete(system, messages):
                 {"id": "again_label", "component": "Text", "text": "もう一枚"},
                 *back_button(),
             ])
+        motion = next((r for r in results if str(r.get("id")).startswith("motion#")), None)
+        if motion is not None:
+            return moved(motion)
         page = next((r for r in results if r.get("id") == "https#get"), None)
         if page is not None:
             return web_page(page)
@@ -389,6 +425,11 @@ def fake_complete(system, messages):
     lowered = text.lower()
     if url := re.search(r"https?://[^\s、。」]+", text):
         return json.dumps({"callFunction": {"id": "https#get", "args": {"url": url[0]}}})
+    if "姿勢" in text or "posture" in lowered:
+        return json.dumps({"callFunction": {"id": "motion#pose", "args": {}}})
+    for words, move in FAKE_MOVES:
+        if any(w in lowered.split() or (not w.isascii() and w in text) for w in words):
+            return json.dumps({"callFunction": {"id": "motion#move", "args": move}})
     if "han" in lowered or "漢字" in text:
         return han_unification()
     if "wrong" in lowered or "違う" in text:

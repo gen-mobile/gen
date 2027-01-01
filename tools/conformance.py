@@ -45,6 +45,7 @@ import xml.etree.ElementTree as ET
 import provider_check
 import camera_stub
 import formula_check
+import motion_stub
 import provider_stub
 import registry
 
@@ -66,10 +67,11 @@ PROVIDER_APP = provider_stub.NotesApp()
 # ------------------------------------------------------------------ cases
 
 class Case:
-    def __init__(self, name, ops, grade, skip=None, provider="stub", camera=False):
+    def __init__(self, name, ops, grade, skip=None, provider="stub", camera=False, body=False):
         self.name = name      # "suite/case"
         self.provider = provider  # what answers the provider link: stub, none, silent
         self.camera = camera  # boot with tools/camera_stub.py's test card on the camera link
+        self.body = body      # boot with tools/motion_stub.py's body to move
         self.ops = ops        # sent to the kernel
         self.grade = grade    # observed ops -> None if passed, else a reason
         self.skip = skip      # a reason not to run it
@@ -409,7 +411,7 @@ def gen_cases():
             stem = os.path.splitext(os.path.basename(path))[0]
             suite = "appfunctions" if stem.startswith("appfunctions") else stem
             cases.append(Case(suite + "/" + case["name"], case["ops"], grade, provider=case.get("provider", "stub"),
-                              camera=case.get("camera") == "stub"))
+                              camera=case.get("camera") == "stub", body=case.get("body") == "stub"))
     return cases
 
 
@@ -554,7 +556,7 @@ def build():
         cwd=os.path.join(ROOT, "kernel"), check=True)
 
 
-def boot_and_serve(queue, results, log, timeout, provider_mode="stub", guest=None, camera=False):
+def boot_and_serve(queue, results, log, timeout, provider_mode="stub", guest=None, camera=False, body=False):
     """Boot once and serve cases from `queue` until the kernel stops.
     Returns the case it was running if the kernel died during one.
 
@@ -621,6 +623,16 @@ def boot_and_serve(queue, results, log, timeout, provider_mode="stub", guest=Non
             "-chardev", f"socket,id=camera,path={camera_path}",
             "-device", "virtconsole,chardev=camera,bus=camerabus.0",
         ]
+    if body:
+        # The body's console sits on a four-port bus.
+        body_path = os.path.join(tmp, "body.sock")
+        motion_stub.listen(body_path, motion_stub.Stub())
+        at = cmd.index("-kernel")
+        cmd[at:at] = [
+            "-device", "virtio-serial-device,id=bodybus,max_ports=4",
+            "-chardev", f"socket,id=body,path={body_path}",
+            "-device", "virtconsole,chardev=body,bus=bodybus.0",
+        ]
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     srv.settimeout(timeout)
     current = None
@@ -662,10 +674,10 @@ def boot_and_serve(queue, results, log, timeout, provider_mode="stub", guest=Non
 
 def run(cases, timeout, guest=None):
     results, log = {}, []
-    for mode, camera in itertools.product(("stub", "none", "silent"), (False, True)):
-        queue = [c for c in cases if not c.skip and c.provider == mode and c.camera == camera]
+    for mode, camera, body in itertools.product(("stub", "none", "silent"), (False, True), (False, True)):
+        queue = [c for c in cases if not c.skip and (c.provider, c.camera, c.body) == (mode, camera, body)]
         while queue:
-            died_on = boot_and_serve(queue, results, log, timeout, mode, guest, camera)
+            died_on = boot_and_serve(queue, results, log, timeout, mode, guest, camera, body)
             if died_on is not None:
                 results[died_on.name] = None  # the kernel crashed or hung on it
     return results, "".join(log)

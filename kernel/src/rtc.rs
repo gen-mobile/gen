@@ -39,7 +39,7 @@ fn chip() -> Option<u64> {
     return crate::zuma::rtc();
     #[cfg(not(feature = "board-pixel8"))]
     // SAFETY: the board's PL031; the data register is at offset 0.
-    crate::board::RTC_PL031.map(|base| unsafe { (base as *const u32).read_volatile() as u64 })
+    crate::board::RTC_PL031.map(|base| unsafe { crate::mmio::read32(base) as u64 })
 }
 
 fn set(now: u64, known: bool) {
