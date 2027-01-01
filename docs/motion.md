@@ -2,7 +2,8 @@
 
 A human body is a machine with very many joints. gen treats it as a device
 it can move, with two device Functions: `motion#move` and `motion#pose`.
-The body is on the other end of a link, like the camera's frame source. So
+The body is on the other end of a link, like the camera's frame source, and
+lives in [gen-motion](https://github.com/gen-mobile/gen-motion). So
 far it is a **simulated person** in a physics engine: no hardware, and
 nobody is moved. What is settled first is what has to hold before anything
 real is ever connected: who allows it, how far, how fast and how strongly
@@ -15,14 +16,13 @@ gen may ask a joint to go, and how it stops.
 ```sh
 pip install mujoco                       # and Lean on the PATH (proofs/README.md)
 cargo build --manifest-path kernel/Cargo.toml
-tools/motion_body.py /tmp/body.sock &
+../gen-motion/source/gen_motion_body.py --listen /tmp/body.sock &
 tools/qemu.py --model fake --body /tmp/body.sock --interactive
 ```
 
 The fake model knows 手を振って (wave), 両腕を上げて (stretch), お辞儀をして
 (bow), 肘を曲げて (elbow) and 姿勢を見せて (posture); any other model writes
-its own poses. `tools/motion_body.py --hold rightElbowFlexion` holds that
-joint, as a hand on the arm would. `--body stub` is a body for tests that
+its own poses. `gen_motion_body.py --hold rightElbowFlexion` holds that joint, as a hand on the arm would. `--body stub` is a body for tests that
 needs nothing installed.
 
 ## What the model sees
@@ -115,7 +115,8 @@ where joints should be `ms` from now; joints it leaves out are let go, and
 body as seen, in a picture of 1600 x 2000 units: thick lines, the farthest
 first, `light` 0 to 100. gen draws them itself.
 
-The simulated body (`tools/motion_body.py`) is 1.7 m and 70 kg in
+The simulated body is in
+[gen-motion](https://github.com/gen-mobile/gen-motion): 1.7 m and 70 kg, in
 [MuJoCo](https://mujoco.org). Its limbs fall when let go; its back and neck
 hold themselves up. Its pelvis is fixed in space, so it cannot fall over,
 walk or squat: balance is the person's own, and gen does not attempt it.
@@ -126,7 +127,7 @@ walk or squat: balance is the person's own, and gen does not attempt it.
 | --- | --- |
 | The theorems above | `cd proofs && lake build` |
 | The example Cell meets the spec | `tools/pcc.py check motion#step proofs/examples/motion_step/program.lean proofs/examples/motion_step/proof.lean ARGS` |
-| Asks first; commands on the wire stay within the limits; stops at a touch; gives way when held; lets go at the end; nothing moves after a no or without Lean | `tools/motion_check.py`, with the stub and with `--sim` |
+| Asks first; commands on the wire stay within the limits; stops at a touch; gives way when held; lets go at the end; nothing moves after a no or without Lean | `tools/motion_check.py`, with the stub, and with `--gen-motion DIR` |
 | An answer outside the limits is never sent; joints arrive together; drawing stays on the screen | `cargo test` in `verify/` |
 | The `motion` package asks first | Kani: `the_camera_asks_first`, `defaults`, `apps_run_only_with_the_users_yes` |
 | Permission, arguments, no body, no proof | Conformance suite `motion` |

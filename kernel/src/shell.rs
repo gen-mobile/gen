@@ -139,6 +139,16 @@ pub fn run(
                 }
                 crate::println!("action: {action}");
                 intent = Some(Intent::Action(action));
+            } else if renderer.toggle(x, y) {
+                draw(&mut renderer, &mut gpu);
+                if let (Some(store), Some(generator)) = (store.as_mut(), generator.as_ref()) {
+                    if let Err(e) = store.save(registry(), &renderer, generator.history()) {
+                        crate::println!("gen: store: could not save: {e}");
+                    }
+                }
+                continue;
+            } else {
+                crate::println!("gen: a tap at {x},{y}, on nothing");
             }
         }
         let Some(intent) = intent else {

@@ -34,7 +34,12 @@ for (const [x, y] of [[180, 204], [180, 136], [180, 136]]) {
 }
 let s = gen.inspect();
 if (JSON.stringify(s.surface).indexOf('"count":2') < 0) fail("counter is not 2: " + JSON.stringify(s.surface.createSurface.dataModel));
+gen.intent("text", "make a shopping list");
+gen.frame();
+if (gen.tap(100, 96)) fail("a CheckBox sent an action");
+if (!JSON.stringify(gen.inspect().surface).includes('"value":true')) fail("a tap does not tick a CheckBox");
 gen.intent("text", "What time is it?");
+if (!JSON.stringify(gen.inspect().history).includes("On the screen the user has ticked: Eggs")) fail("the model does not hear of a tick");
 const offset = -new Date().getTimezoneOffset();
 const day = new Date(Date.now() + offset * 60000).toISOString().slice(0, 10);
 if (!JSON.stringify(gen.inspect().history).includes(day)) fail("clock#now does not know today");

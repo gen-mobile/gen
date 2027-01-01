@@ -42,7 +42,7 @@ Plain text
 - list item
 [Button label](name key="value")
 ---
-A button sends its name and values back to you when tapped, and you write the next screen. Only buttons can be tapped. Put what you must remember into the button's values. No links, tables or code.
+A button sends its name and values back to you when tapped, and you write the next screen. Only buttons send; checklist items are ticked without you. Put what you must remember into the button's values. No links, tables or code.
 
 A FUNCTION CALL is one line and nothing else, no heading and no text:
 @package#name {"key": value}

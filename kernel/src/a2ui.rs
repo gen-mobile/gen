@@ -7,7 +7,8 @@
 //! fetches nothing from the network).
 //! Anything else draws as a labelled placeholder, as the spec asks for
 //! progressive rendering. Taps on a Button with an `event` action produce an
-//! A2UI `action` message for the agent.
+//! A2UI `action` message for the agent. A tap on a CheckBox changes it here
+//! and now; the agent hears of it with the user's next Intent.
 //!
 //! Text language: CJK text needs to know its language to pick the right
 //! glyphs (see `font.rs`). gen reads it from the `gen_locale` extension, a
@@ -72,11 +73,13 @@ pub struct Renderer {
     /// Graph and schema rules; `None` is permissive, for progressive
     /// rendering of model output.
     pub(crate) validation: Option<Validation>,
+    /// The user changed a CheckBox and the agent does not know yet.
+    ticked: bool,
 }
 
 impl Renderer {
     pub const fn new() -> Self {
-        Renderer { surfaces: Vec::new(), hits: Vec::new(), catalogs: None, validation: None }
+        Renderer { surfaces: Vec::new(), hits: Vec::new(), catalogs: None, validation: None, ticked: false }
     }
 
     /// Replace the catalogs and the validation rules (the conformance
@@ -178,11 +181,7 @@ impl Renderer {
     /// Button whose action sends an event to the agent.
     pub fn tap(&self, x: u32, y: u32) -> Option<String> {
         let surface = self.surfaces.last()?;
-        let hit = self
-            .hits
-            .iter()
-            .rev()
-            .find(|h| x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h)?;
+        let hit = self.hit(x, y)?;
         let component = surface.components.get(&hit.component)?;
         let event = component.get("action")?.get("event")?;
         let mut context = Map::new();
@@ -203,6 +202,50 @@ impl Renderer {
         }
         Some(json!({ "version": "1.0", "action": action }).to_string())
     }
+
+    fn hit(&self, x: u32, y: u32) -> Option<&Hit> {
+        self.hits.iter().rev().find(|h| x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h)
+    }
+
+    /// Tick or untick the CheckBox at (x, y), if there is one: in the data
+    /// model where its value is bound to it, else in the component.
+    pub fn toggle(&mut self, x: u32, y: u32) -> bool {
+        let Some(id) = self.hit(x, y).map(|h| h.component.clone()) else { return false };
+        let Some(surface) = self.surfaces.last_mut() else { return false };
+        let Some(c) = surface.components.get(&id).filter(|c| c["component"] == "CheckBox") else { return false };
+        let value = Value::Bool(!surface.checked(c));
+        match c["value"].get("@path").and_then(Value::as_str).map(String::from) {
+            Some(path) => match surface.data.pointer_mut(&path) {
+                Some(slot) => *slot = value,
+                None => return false,
+            },
+            None => match surface.components.get_mut(&id) {
+                Some(c) => c["value"] = value,
+                None => return false,
+            },
+        }
+        self.ticked = true;
+        true
+    }
+
+    /// What the agent should know of ticks since the last call: one line
+    /// with every ticked label on the screen, if the user changed any.
+    pub fn ticks(&mut self) -> Option<String> {
+        if !core::mem::take(&mut self.ticked) {
+            return None;
+        }
+        let surface = self.surfaces.last()?;
+        let labels: Vec<String> = surface
+            .components
+            .values()
+            .filter(|c| c["component"] == "CheckBox" && surface.checked(c))
+            .map(|c| surface.text(&c["label"]))
+            .collect();
+        Some(match labels.is_empty() {
+            true => String::from("On the screen nothing is ticked any more."),
+            false => format!("On the screen the user has ticked: {}", labels.join(", ")),
+        })
+    }
 }
 
 impl Surface {
@@ -217,6 +260,11 @@ impl Surface {
             Some(path) => self.data.pointer(path).cloned().unwrap_or(Value::Null),
             None => value.clone(),
         }
+    }
+
+    /// Is this CheckBox ticked?
+    fn checked(&self, c: &Value) -> bool {
+        self.resolve(&c["value"]) == Value::Bool(true)
     }
 
     fn text(&self, value: &Value) -> String {
@@ -376,7 +424,7 @@ impl Layout<'_, '_> {
             }
             "CheckBox" => {
                 let label = self.surface.text(&c["label"]);
-                let checked = self.surface.resolve(&c["value"]) == Value::Bool(true);
+                let checked = self.surface.checked(c);
                 self.outline(x, y, 16, 16, QUIET);
                 if checked {
                     self.fill(x + 4, y + 4, 8, 8, ACCENT);
@@ -388,7 +436,12 @@ impl Layout<'_, '_> {
                 for (i, line) in lines.iter().enumerate() {
                     self.text(x + 24, y + i as u32 * line_h, line, BODY, ink, x + w);
                 }
-                (lines.len() as u32 * line_h).saturating_sub(line_h - BODY).max(16)
+                let h = (lines.len() as u32 * line_h).saturating_sub(line_h - BODY).max(16);
+                if !self.dry {
+                    // Half the gap around it counts too: a finger is wide.
+                    self.hits.push(Hit { x, y: y.saturating_sub(GAP / 2), w, h: h + GAP, component: String::from(id) });
+                }
+                h
             }
             "Image" => {
                 let url = self.surface.text(&c["url"]);

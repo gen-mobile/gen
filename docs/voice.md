@@ -15,7 +15,8 @@ tap on the button
   -> one line of text -> Intent::Spoken -> Generator, as if typed
 ```
 
-- A tap turns the microphone on and the button red. The bars show how loud
+- A tap turns the microphone on, and the button red once sound arrives (a
+  wireless microphone first sends zeros while it wakes up). The bars show how loud
   it is.
 - 0.9 s of quiet ends the sentence, and so does a second tap on the bar. A
   tap anywhere else cancels it. If nobody speaks for 7 s gen gives up.

@@ -205,7 +205,7 @@ def main(argv=None):
                          "gen-mic source listens on")
     ap.add_argument("--body", metavar="SOCKET",
                     help="a body gen can move (docs/motion.md): 'stub' for tools/motion_stub.py's, or "
-                         "the Unix socket tools/motion_body.py listens on")
+                         "the Unix socket a gen-motion body listens on")
     ap.add_argument("--registry", metavar="DIR|URL",
                     help="offer Functions from this registry on a function fault (docs/registry.md)")
     ap.add_argument("--network", choices=["user"],

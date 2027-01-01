@@ -105,7 +105,9 @@ fn follow(mic: &mut mic::Open, gpu: &mut Gpu, input: &mut Option<Input>, generat
     let (mut loudest, mut samples, mut busy) = (0f32, 0, 0);
     let mut alive = false;
     let mut end = loop {
-        show(gpu, &Bar::On(utterance.level), ja);
+        // A wireless microphone takes a second or two to wake up and sends
+        // zeros until then: no red button before gen can really hear.
+        show(gpu, &if alive { Bar::On(utterance.level) } else { Bar::Opening }, ja);
         let (sound, last) = mic.read()?;
         alive |= sound.iter().any(|&s| s != 0);
         let mut speech = utterance.push(&sound);

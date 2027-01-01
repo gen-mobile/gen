@@ -2,7 +2,7 @@
 //!
 //! The body is on the other end of its own line link, with the
 //! `gen-motion/1` protocol (docs/motion.md): a simulated one today
-//! (`tools/motion_body.py`, MuJoCo; `tools/motion_stub.py` for tests).
+//! (github.com/gen-mobile/gen-motion; `tools/motion_stub.py` for tests).
 //!
 //!   gen:  {"type": "hello", "protocol": "gen-motion/1"}
 //!   body: {"type": "hello", "protocol": "gen-motion/1", "source": name}
