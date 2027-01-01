@@ -116,6 +116,33 @@ What differs from the emulated machine:
   read-modify-write instructions, so code that runs before `mmu::init` must
   not use them.
 
+### A device in a window
+
+`tools/virtual_phone.py` puts that together: a window on the Mac's screen,
+the model with its ears ([voice.md](voice.md)), a disk that keeps what gen
+made, the network, the debug bridge on a free port, and the Mac's
+microphone and camera through checkouts of gen-mic and gen-camera beside
+gen's. What is missing is left out, and it says so.
+
+```sh
+tools/virtual_phone.py --install-model talk.gguf   # the first time
+tools/virtual_phone.py                             # from then on
+```
+
+- A click is a tap. gen has no driver for a keyboard: type a request in the
+  terminal and press Enter, Japanese included.
+- Closing the window or Ctrl-C in the terminal stops the helpers too.
+- Its disks are in `tmp/phone/`; delete `store.img` for a gen that has
+  forgotten everything.
+- The window alone is `tools/qemu.py --window`. gen draws each of its pixels
+  as four there, since QEMU counts a Retina screen's small ones.
+
+On the same M4 the model with its ears is ready 14 s after the start. A
+synthetic voice said "買い物リストに牛乳と卵を追加して" (3.2 s of sound); the finished
+list was on screen 5.0–5.2 s after the tap, 1.6–1.8 s after the sound
+ended. gen heard "買い物リストに牛乳と卵を追加", without the "して", three times of
+three. Real voices were not measured.
+
 ## More
 
 - Drive gen from the host with `adb` (screenshots, taps, typing, memory):
