@@ -410,8 +410,9 @@ fn shortened(text: &str) -> String {
 impl ModelBackend for Local {
     fn complete(&mut self, system: &str, messages: &[Message]) -> Result<String, String> {
         // What gen asks beside the conversation: what the signals mean, how
-        // to calculate something.
-        if [anticipate::SYSTEM_PROMPT, formula::INSTRUCTIONS].contains(&system) && self.session().is_some() {
+        // to calculate something, whether an app can do it.
+        let aside = [anticipate::SYSTEM_PROMPT, formula::INSTRUCTIONS].contains(&system) || system.starts_with(sketch::APPS);
+        if aside && self.session().is_some() {
             return self.reply(system, messages, true, &mut |_| true);
         }
         match &mut self.host {

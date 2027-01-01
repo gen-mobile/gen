@@ -252,6 +252,26 @@ impl Generator {
         self.converse(renderer)
     }
 
+    /// Does the request that came last ask for what an app's Function does?
+    /// Then the call, as a small model would write it. It is asked apart
+    /// from the conversation (`sketch::apps_prompt`): shown the screen as
+    /// well, the model saves what is on it, whatever the user said.
+    fn app_call(&mut self) -> Option<String> {
+        let last = self.history.last()?;
+        let request = ["Intent (typed", "Intent (spoken"].iter().any(|i| last.content.starts_with(i));
+        let apps = || registry().iter().filter(|f| f.enabled && matches!(f.implementation, Implementation::External { .. }));
+        if last.role != "user" || !request || apps().next().is_none() {
+            return None;
+        }
+        let name = |id: &str| String::from(id.rsplit('#').next().unwrap_or(id));
+        let list: String = apps().map(|f| format!("{}{}: {}\n", name(&f.id), f.signature(), f.instructions)).collect();
+        let question = sketch::told(&last.content);
+        let answer = self.backend.complete(&sketch::apps_prompt(&list), &[Message { role: "user", content: question }]).ok()?;
+        crate::println!("gen: an app for this? the model says: {answer}");
+        let (id, args) = sketch::app_call(&answer, apps().map(|f| f.id.as_str()))?;
+        Some(format!("@{id} {args}"))
+    }
+
     /// Let the model answer until it draws a screen.
     fn converse(&mut self, renderer: &mut Renderer) -> Result<(), String> {
         let mut redrawn = false;
@@ -261,12 +281,13 @@ impl Generator {
         for _ in 0..=MAX_FUNCTION_ROUNDS + 1 {
             let dialect = self.backend.dialect();
             let system = system_prompt(dialect, self.specs.as_deref().unwrap_or(&[]));
+            let app = if dialect == Dialect::Sketch { self.app_call() } else { None };
             let live = &mut self.live;
-            let reply = self.backend.screen(&system, &self.history, &mut |text| {
+            let reply = if let Some(call) = app { call } else { self.backend.screen(&system, &self.history, &mut |text| {
                 if let Some(live) = live {
                     live(text);
                 }
-            })?;
+            })? };
             self.push("assistant", reply.clone());
             let calls = match dialect {
                 Dialect::A2ui => apply_reply(&reply, renderer),
@@ -341,7 +362,18 @@ impl Generator {
                 }
             }
         }
-        Ok(Some(format!("Function results: {}", Value::Array(done))))
+        let app = |v: &&Value| {
+            let id = v["id"].as_str().unwrap_or("");
+            registry().get(id).is_some_and(|f| matches!(f.implementation, Implementation::External { .. }))
+        };
+        // Otherwise a small model draws the screen from before the call again.
+        let then = if let Some(answer) = done.iter().rfind(app) {
+            crate::println!("gen: the app answered: {answer}");
+            "\nWrite a new screen with what the app did."
+        } else {
+            ""
+        };
+        Ok(Some(format!("Function results: {}{then}", Value::Array(done))))
     }
 
     /// The package the user must be asked about before `call` runs, if
@@ -1841,14 +1873,17 @@ fn internal(id: &str) -> bool {
 /// Every enabled Function as the model sees it, one line each:
 /// `- id(arguments): instructions`.
 pub fn function_list() -> String {
-    let (device, made) = function_lists();
+    let (device, made) = function_lists(true);
     device + &made
 }
 
 /// The Functions that come with the device, and those made here or pulled.
-fn function_lists() -> (String, String) {
+fn function_lists(apps: bool) -> (String, String) {
     let (mut device, mut made) = (String::new(), String::new());
     for f in registry().iter().filter(|f| f.enabled && !internal(&f.id)) {
+        if !apps && matches!(f.implementation, Implementation::External { .. }) {
+            continue;
+        }
         let cell = matches!(f.implementation, Implementation::Cell { .. } | Implementation::ProvedCell { .. } | Implementation::Formula(_));
         let list = if cell { &mut made } else { &mut device };
         list.push_str(&format!("- {}{}: {}\n", f.id, f.signature(), f.instructions));
@@ -1856,9 +1891,11 @@ fn function_lists() -> (String, String) {
     (device, made)
 }
 
-/// What a small model is told; the one on the device reads it ahead.
+/// What a small model is told; the one on the device reads it ahead. Apps'
+/// Functions are not in it (`Generator::app_call`), so it stays the same
+/// when an Android guest comes up.
 pub fn sketch_prompt() -> String {
-    let (device, made) = function_lists();
+    let (device, made) = function_lists(false);
     sketch::system_prompt(&device, &made)
 }
 

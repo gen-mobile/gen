@@ -1771,6 +1771,21 @@ pub mod sketch;
 #[cfg(test)]
 mod sketch_tests {
     use super::sketch::*;
+
+    #[test]
+    fn a_call_to_an_app() {
+        let ids = ["com.a.Notes#createNote", "com.a.Notes#listNotes", "com.b.Clock#setAlarm"];
+        let call = |answer: &str| app_call(answer, ids.into_iter()).map(|(id, args)| format!("{id} {args}"));
+        // As the model writes them.
+        assert_eq!(call("createNote(title: \"牛乳, 卵\", content: \"a (b)\")").unwrap(), r#"com.a.Notes#createNote {"content":"a (b)","title":"牛乳, 卵"}"#);
+        assert_eq!(call("createNote({\"title\": \"x\"})").unwrap(), r#"com.a.Notes#createNote {"title":"x"}"#);
+        assert_eq!(call("setAlarm(hour: 7, minute: 0)\n").unwrap(), r#"com.b.Clock#setAlarm {"hour":7,"minute":0}"#);
+        assert_eq!(call("listNotes()").unwrap(), "com.a.Notes#listNotes {}");
+        // No call, no such Function, or arguments nobody can read.
+        for none in ["no", "", "deleteNote()", "createNote", "createNote(title)", "createNote(title: x", "createNote(title: \"x)"] {
+            assert_eq!(call(none), None, "{none}");
+        }
+    }
     use serde_json::{json, Value};
 
     /// A Function that is added makes the prompt longer and changes nothing

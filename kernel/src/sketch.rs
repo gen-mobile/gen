@@ -187,6 +187,39 @@ fn call(line: &str) -> Option<(&str, Value)> {
     Some((id, args))
 }
 
+/// What a small model is asked before it answers a request, when apps have
+/// Functions (`apps`: one line each, `name(arguments): instructions`).
+/// Among its own instructions it overlooks them: it then writes a screen
+/// that looks like a note and saves nothing.
+pub fn apps_prompt(apps: &str) -> String {
+    format!("{APPS}\n{}\n\n{APPS_RULES}", apps.trim_end())
+}
+
+/// How `apps_prompt` begins.
+pub const APPS: &str = "The user's phone has apps with these functions:";
+const APPS_RULES: &str = "Does the user ask for what one of them does? Then answer with one call, its arguments taken from the user's words, none left empty: name(key: \"value\")
+Otherwise answer: no
+The phone itself writes a shopping list, a packing list, a recipe, a plan or an explanation. For those answer: no";
+
+/// The answer to `apps_prompt`: which of the Functions `ids` to call, if
+/// any, and its arguments.
+pub fn app_call<'a>(answer: &str, mut ids: impl Iterator<Item = &'a str>) -> Option<(&'a str, Value)> {
+    let (name, args) = answer.trim().strip_suffix(')')?.split_once('(')?;
+    let id = ids.find(|id| id.rsplit('#').next() == Some(name.trim()))?;
+    let mut rest = args.trim();
+    if rest.starts_with('{') {
+        return serde_json::from_str(rest).ok().map(|args| (id, args));
+    }
+    let mut out = Map::new();
+    while !rest.is_empty() {
+        let (key, after) = rest.split_once(':')?;
+        let mut values = serde_json::Deserializer::from_str(after).into_iter::<Value>();
+        out.insert(key.trim().to_string(), values.next()?.ok()?);
+        rest = after[values.byte_offset()..].trim_start_matches([' ', ',']);
+    }
+    Some((id, Value::Object(out)))
+}
+
 /// `a=1 b="two words"` as an object.
 fn fields(text: &str) -> Map<String, Value> {
     let mut out = Map::new();
