@@ -18,7 +18,9 @@ from checkouts of gen-mic and gen-camera beside this one, or from
 """
 
 import argparse
+import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -32,6 +34,28 @@ import qemu
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def microphone(sound):
+    """gen-mic's `mac` is the Mac's first input, which may be an app's virtual
+    device: name the one the user chose instead, and say which it is."""
+    if not re.fullmatch(r"mac(:\d+)?", sound):
+        return sound
+    try:
+        listed = subprocess.run(["ffmpeg", "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+                                capture_output=True, text=True).stderr.partition("audio devices:")[2]
+        report = subprocess.run(["system_profiler", "SPAudioDataType", "-json"], capture_output=True, text=True).stdout
+        chosen = [item["_name"] for group in json.loads(report)["SPAudioDataType"] for item in group["_items"]
+                  if "coreaudio_default_audio_input_device" in item]
+    except (OSError, ValueError, KeyError):
+        return sound
+    inputs = dict(re.findall(r"\] \[(\d+)\] (.+)", listed))
+    number = sound[4:] or next((n for n, name in inputs.items() if name in chosen), "0")
+    others = ", ".join(f"mac:{n} is {name}" for n, name in inputs.items() if n != number)
+    print(f"phone: microphone: {inputs.get(number, 'input ' + number)}" + (f" (--sound: {others})" if others else ""))
+    print("phone: if no sound arrives, allow this terminal in System Settings > Privacy & Security > Microphone "
+          "and open it again", flush=True)
+    return f"mac:{number}"
+
+
 def main():
     beside = os.path.dirname(ROOT)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -40,7 +64,7 @@ def main():
     ap.add_argument("--state", default=os.path.join(ROOT, "tmp", "phone"), help="where its disks are kept")
     ap.add_argument("--gen-mic", default=os.path.join(beside, "gen-mic"), metavar="DIR")
     ap.add_argument("--gen-camera", default=os.path.join(beside, "gen-camera"), metavar="DIR")
-    ap.add_argument("--sound", default="mac", help="gen-mic's input: mac[:N], or wav:PATH to play a recording")
+    ap.add_argument("--sound", default="mac", help="what gen hears: mac (the input chosen in System Settings), mac:N, or wav:PATH")
     ap.add_argument("--picture", default="mac", help="gen-camera's input")
     args, more = ap.parse_known_args()
 
@@ -75,6 +99,8 @@ def main():
             if not os.path.exists(path):
                 print(f"phone: no {name}: {path} is not there", flush=True)
                 continue
+            if name == "mic":
+                source = microphone(source)
             sock = os.path.join(sockets, name)
             options = ["--real-time"] if name == "mic" and source.startswith("wav:") else []
             helper = subprocess.Popen([sys.executable, path, "--listen", sock, *options, source],

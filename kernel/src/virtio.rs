@@ -65,12 +65,12 @@ impl Device {
 
     pub fn read(&self, offset: usize) -> u32 {
         // SAFETY: virtio MMIO registers on QEMU `virt`.
-        unsafe { read_volatile((self.base + offset) as *const u32) }
+        unsafe { crate::mmio::read32(self.base + offset) }
     }
 
     pub fn write(&self, offset: usize, value: u32) {
         // SAFETY: virtio MMIO registers on QEMU `virt`.
-        unsafe { write_volatile((self.base + offset) as *mut u32, value) }
+        unsafe { crate::mmio::write32(self.base + offset, value) }
     }
 
     /// A 32-bit field of the device-specific configuration.

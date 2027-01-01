@@ -13,7 +13,7 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use crate::board;
+use crate::{board, mmio};
 
 const GICD_CTLR: usize = 0x000;
 const GICD_IGROUPR: usize = 0x080;
@@ -46,12 +46,12 @@ static VERSION: AtomicU8 = AtomicU8::new(0);
 
 fn write(addr: usize, value: u32) {
     // SAFETY: callers pass GIC MMIO addresses from `board::GIC`.
-    unsafe { (addr as *mut u32).write_volatile(value) }
+    unsafe { mmio::write32(addr, value) }
 }
 
 fn read(addr: usize) -> u32 {
     // SAFETY: callers pass GIC MMIO addresses from `board::GIC`.
-    unsafe { (addr as *const u32).read_volatile() }
+    unsafe { mmio::read32(addr) }
 }
 
 /// The GIC architecture version, 2 or 3 (0 before `init`).
@@ -129,13 +129,13 @@ pub fn enable(id: u32) {
     if version() == 3 && id < PRIVATE {
         let sgi = v3::redistributor() + GICR_SGI;
         // SAFETY: byte-wide priority registers are allowed by the spec.
-        unsafe { ((sgi + GICD_IPRIORITYR + i) as *mut u8).write_volatile(0) };
+        unsafe { mmio::write8(sgi + GICD_IPRIORITYR + i, 0) };
         write(sgi + GICD_IGROUPR, read(sgi + GICD_IGROUPR) | 1 << i);
         write(sgi + GICD_ISENABLER, 1 << i);
         return;
     }
     // SAFETY: byte-wide priority registers are allowed by the spec.
-    unsafe { ((gicd + GICD_IPRIORITYR + i) as *mut u8).write_volatile(0) };
+    unsafe { mmio::write8(gicd + GICD_IPRIORITYR + i, 0) };
     if version() == 3 {
         let group = gicd + GICD_IGROUPR + (i / 32) * 4;
         write(group, read(group) | 1 << (i % 32));
@@ -145,7 +145,7 @@ pub fn enable(id: u32) {
         unsafe { asm!("mrs {}, mpidr_el1", out(reg) mpidr) };
         let route = mpidr & 0xff_00ff_ffff;
         // SAFETY: GICD_IROUTER<n> is a 64-bit register in the distributor.
-        unsafe { ((gicd + GICD_IROUTER + i * 8) as *mut u64).write_volatile(route) };
+        unsafe { mmio::write64(gicd + GICD_IROUTER + i * 8, route) };
     }
     write(gicd + GICD_ISENABLER + (i / 32) * 4, 1 << (i % 32));
 }
@@ -188,7 +188,7 @@ mod v3 {
         let mut rd = board::GIC.redistributors;
         for _ in 0..64 {
             // SAFETY: GICR_TYPER is a 64-bit register of a redistributor frame.
-            let typer = unsafe { ((rd + 0x8) as *const u64).read_volatile() };
+            let typer = unsafe { mmio::read64(rd + 0x8) };
             if typer >> 32 == me {
                 return rd;
             }
