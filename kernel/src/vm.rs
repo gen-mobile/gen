@@ -32,6 +32,8 @@ pub const TIMER_IRQ: u32 = 27;
 const PAGE: u64 = 0x1000;
 /// How many console lines `Vm::console` keeps.
 const CONSOLE_LINES: usize = 256;
+/// How many bytes of a guest's log may wait to be printed.
+const LOG_BACKLOG: usize = 256 * 1024;
 
 /// The VMID the one guest runs with (gen itself is VMID 0).
 const VMID: u64 = 1;
@@ -70,6 +72,8 @@ pub struct Vm {
     /// Return from `run` as soon as the guest has written a whole line to
     /// `link`.
     pub yield_on_line: bool,
+    /// No log line is printed before the counter gets here (`print_logs`).
+    logs_wait_until: u64,
     stopped: Option<Stop>,
     line: Vec<u8>,
     /// The last `CONSOLE_LINES` console lines the guest wrote, oldest first.
@@ -270,6 +274,7 @@ impl Vm {
             link,
             logs: Vec::new(),
             yield_on_line: false,
+            logs_wait_until: 0,
             stopped: None,
             line: Vec::new(),
             console: Vec::new(),
@@ -291,18 +296,57 @@ impl Vm {
         self.logs.push((pipe, filter, prefix));
     }
 
+    /// Print lines of the guest's logs, at most half of the time: a serial
+    /// port can be far slower than a guest that logs a lot (under QEMU each
+    /// byte leaves the virtual machine), and vCPU 0 cannot run meanwhile.
+    /// What piles up beyond `LOG_BACKLOG` is dropped, oldest first.
     fn print_logs(&mut self) {
-        for (pipe, filter, prefix) in &self.logs {
-            let mut pipe = pipe.borrow_mut();
-            while let Some(end) = pipe.from_guest.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = pipe.from_guest.drain(..=end).collect();
-                let line = String::from_utf8_lossy(&line);
-                let line = line.trim_end();
-                if filter.is_some_and(|keep| keep(line)) {
-                    crate::println!("{prefix}{line}");
-                }
+        for i in 0..self.logs.len() {
+            if counter() < self.logs_wait_until {
+                return;
+            }
+            let start = counter();
+            if self.print_log_line(i) {
+                let end = counter();
+                self.logs_wait_until = end + (end - start);
             }
         }
+    }
+
+    /// Print what is left of the guest's logs: it has stopped.
+    fn flush_logs(&mut self) {
+        for i in 0..self.logs.len() {
+            while self.print_log_line(i) {}
+        }
+    }
+
+    /// Print the next line of log `i` worth printing. False if none is left.
+    fn print_log_line(&mut self, i: usize) -> bool {
+        let (pipe, filter, prefix) = &self.logs[i];
+        let mut pipe = pipe.borrow_mut();
+        let waiting = pipe.from_guest.len();
+        if waiting > LOG_BACKLOG {
+            let half = waiting - LOG_BACKLOG / 2;
+            let cut = pipe.from_guest[half..].iter().position(|&b| b == b'\n').map_or(waiting, |i| half + i + 1);
+            let dropped = pipe.from_guest.drain(..cut).filter(|&b| b == b'\n').count();
+            crate::println!("{prefix}({dropped} lines dropped: the guest logs faster than gen prints)");
+            return true;
+        }
+        while let Some(end) = pipe.from_guest.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = pipe.from_guest.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim_end();
+            if filter.is_some_and(|keep| keep(line)) {
+                crate::println!("{prefix}{line}");
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Is a line of the guest's logs waiting to be printed?
+    fn logs_waiting(&self) -> bool {
+        self.logs.iter().any(|(pipe, ..)| pipe.borrow().from_guest.contains(&b'\n'))
     }
 
     /// Copy `bytes` into the guest's RAM at `ipa`.
@@ -342,6 +386,7 @@ impl Vm {
             }
             if let Some(stop) = self.serve() {
                 self.flush_line();
+                self.flush_logs();
                 self.stopped = Some(stop.clone());
                 VM_STOPPED.store(true, Ordering::Release);
                 return stop;
@@ -379,6 +424,7 @@ impl Vm {
             if let Some(stop) = stop {
                 if !matches!(stop, Stop::OutOfTime | Stop::Line) {
                     self.flush_line();
+                    self.flush_logs();
                     self.stopped = Some(stop.clone());
                     VM_STOPPED.store(true, Ordering::Release);
                 }
@@ -423,7 +469,7 @@ impl Vm {
     /// happen, which is an interrupt of gen's or its own timer expiring.
     fn wait(&mut self) {
         self.raise_interrupts();
-        if self.gic.as_ref().is_some_and(|g| g.any_pending(&self.ctx)) || vgic::sgis_waiting(0) || remote_posted() {
+        if self.gic.as_ref().is_some_and(|g| g.any_pending(&self.ctx)) || vgic::sgis_waiting(0) || remote_posted() || self.logs_waiting() {
             return;
         }
         let ctl = self.ctx.sys[sys::CNTV_CTL];
