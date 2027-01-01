@@ -1,0 +1,21 @@
+name: site
+
+# The demo compiles the kernel's own files for the browser, so a change in
+# kernel/ can break it.
+on:
+  push:
+  pull_request:
+
+jobs:
+  demo:
+    name: Build and drive the browser demo
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the font tools
+        run: pip install fonttools
+      - name: Install the WebAssembly target
+        working-directory: site/wasm
+        run: rustup target add wasm32-unknown-unknown
+      - name: Build the demo and drive it
+        run: site/build.sh

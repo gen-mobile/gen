@@ -680,7 +680,14 @@ fn exit_qemu(code: u64) -> ! {
 fn panic(info: &PanicInfo) -> ! {
     println!("gen: panic: {info}");
     if board::CAN_EXIT {
-        exit_qemu(1)
+        use core::sync::atomic::{AtomicBool, Ordering};
+        // Without semihosting (QEMU with a hypervisor) the exit itself is
+        // an undefined instruction and panics again: then just stop.
+        static EXITING: AtomicBool = AtomicBool::new(false);
+        if !EXITING.load(Ordering::Relaxed) {
+            EXITING.store(true, Ordering::Relaxed);
+            exit_qemu(1)
+        }
     }
     // A phone: keep the reason on screen.
     screen_log::show("gen stopped", true);
