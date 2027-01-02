@@ -157,6 +157,24 @@ pub fn complete(reply: &str) -> bool {
     lines().any(|l| call(l).is_some()) || lines().count() >= MAX_LINES
 }
 
+/// The reply without ticks the model made up: writing a screen from what a
+/// Function returned, `asked`, it may tick an item that nothing there calls
+/// done. Other replies keep their ticks: the user may have said so.
+pub fn grounded(reply: &str, asked: &str) -> String {
+    let asked = asked.to_lowercase();
+    if !asked.starts_with("function results: ") || ["true", "done", "complete", "check", "finish", "済", "完了"].iter().any(|w| asked.contains(w)) {
+        return reply.to_string();
+    }
+    let lines: Vec<String> = reply
+        .split('\n')
+        .map(|line| match check_box(line.trim()) {
+            Some((true, label)) => format!("- [ ] {label}"),
+            _ => line.to_string(),
+        })
+        .collect();
+    lines.join("\n")
+}
+
 /// The reply as the Generator reads it: A2UI messages and `callFunction`
 /// objects, one JSON object per line. If the model called a Function, the
 /// calls are all there is.

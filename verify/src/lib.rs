@@ -1788,6 +1788,17 @@ mod sketch_tests {
     }
     use serde_json::{json, Value};
 
+    #[test]
+    fn no_made_up_ticks() {
+        let screen = "# メモ一覧\n- [x] 牛乳を買う\n- [ ] 卵\n[戻る](back)";
+        let results = |r: &str| format!("Function results: [{{\"id\":\"a#b\",\"result\":{r}}}]");
+        assert_eq!(grounded(screen, &results(r#"[{"id":1,"title":"牛乳を買う"}]"#)), screen.replace("[x]", "[ ]"));
+        // What the Function or the user says is done stays ticked.
+        for asked in [results(r#"[{"title":"牛乳を買う","bought":true}]"#), results(r#"[{"status":"completed"}]"#), "牛乳は買った".to_string()] {
+            assert_eq!(grounded(screen, &asked), screen);
+        }
+    }
+
     /// A Function that is added makes the prompt longer and changes nothing
     /// before, or the model would have to read all of it again.
     #[test]

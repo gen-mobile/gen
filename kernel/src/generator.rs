@@ -283,11 +283,13 @@ impl Generator {
             let system = system_prompt(dialect, self.specs.as_deref().unwrap_or(&[]));
             let app = if dialect == Dialect::Sketch { self.app_call() } else { None };
             let live = &mut self.live;
-            let reply = if let Some(call) = app { call } else { self.backend.screen(&system, &self.history, &mut |text| {
+            let asked = self.history.last().map_or("", |m| m.content.as_str());
+            let ticked = |text: &str| if dialect == Dialect::Sketch { sketch::grounded(text, asked) } else { text.to_string() };
+            let reply = if let Some(call) = app { call } else { ticked(&self.backend.screen(&system, &self.history, &mut |text| {
                 if let Some(live) = live {
-                    live(text);
+                    live(&ticked(text));
                 }
-            })? };
+            })?) };
             self.push("assistant", reply.clone());
             let calls = match dialect {
                 Dialect::A2ui => apply_reply(&reply, renderer),
